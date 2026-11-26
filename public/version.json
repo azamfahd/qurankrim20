@@ -1,15 +1,15 @@
 {
-  "version": "1.1.1",
+  "version": "1.1.41",
   "title": "تحديث جديد متوفر للتطبيق",
   "releaseNotes": "إصلاح آلية اكتشاف تحديث Android. لمستخدمي النسخ السابقة: اختاروا تنزيل APK الكامل من GitHub وأكّدوا التثبيت في Android؛ تنزيل الملف وحده لا يثبت التحديث.",
   "sizeFormatted": "95.6 MB • تحميل وتثبيت مباشر",
   "downloadUrl": "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk",
-  "versionCode": 10150,
+  "versionCode": 10551,
   "updateUrl": "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk",
-  "timestamp": 1795726235776,
-  "apkUpdated": "2026-11-26T20:50:35.776Z",
+  "timestamp": 1795733244758,
+  "apkUpdated": "2026-11-26T22:47:24.758Z",
   "primaryUrl": "https://qurankrim20.netlify.app/app-release.apk",
-  "mirrorUrl": "https://quramkrim20.netlify.app/app-release.apk",
+  "mirrorUrl": "https://qurankrim20.netlify.app/app-release.apk",
   "features": [
     "يقارن التطبيق رقم البناء المثبت فعليًا برقم بناء الإصدار المنشور.",
     "لمستخدمي النسخ السابقة: استخدموا تنزيل APK الكامل وأكّدوا التثبيت عبر Android؛ لا تختاروا التحديث الهوائي القديم على Android."
