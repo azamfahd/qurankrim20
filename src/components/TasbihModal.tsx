@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   X, RotateCcw, ChevronLeft, ChevronRight, Plus, Trash2, 
   Volume2, VolumeX, Sparkles, Award, CheckCircle2, 
@@ -124,13 +124,30 @@ export const TasbihModal: React.FC<TasbihModalProps> = ({ isOpen, onClose }) => 
     }
   }, [counts, totalCount, dhikrIndex, targetGoal, vibrateEnabled, soundEnabled, customDhikrs]);
 
-  // Audio effect helper
+  const audioCtxRef = useRef<AudioContext | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (audioCtxRef.current) {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
+      }
+    };
+  }, []);
+
+  // Audio effect helper (reuses single AudioContext instance)
   const playBeep = (freq = 800, duration = 0.05) => {
     if (!soundEnabled) return;
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
@@ -293,22 +310,20 @@ export const TasbihModal: React.FC<TasbihModalProps> = ({ isOpen, onClose }) => 
                   <ChevronRight size={20} />
                 </button>
 
-                <AnimatePresence mode="wait">
-                  <motion.div 
-                    key={dhikrIndex}
-                    initial={{ opacity: 0, y: 5 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -5 }}
-                    className="flex flex-col items-center text-center px-2 flex-1"
-                  >
-                    <span className="text-base sm:text-lg font-bold text-[var(--color-primary-dark)] dark:text-emerald-100 font-serif leading-snug">
-                      {currentDhikr}
-                    </span>
-                    <span className="text-[10px] text-gray-400 mt-0.5">
-                      الذكر {dhikrIndex + 1} من {allDhikrs.length}
-                    </span>
-                  </motion.div>
-                </AnimatePresence>
+                <motion.div 
+                  key={dhikrIndex}
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.15 }}
+                  className="flex flex-col items-center text-center px-2 flex-1"
+                >
+                  <span className="text-base sm:text-lg font-bold text-[var(--color-primary-dark)] dark:text-emerald-100 font-serif leading-snug">
+                    {currentDhikr}
+                  </span>
+                  <span className="text-[10px] text-gray-400 mt-0.5">
+                    الذكر {dhikrIndex + 1} من {allDhikrs.length}
+                  </span>
+                </motion.div>
 
                 <button 
                   onClick={nextDhikr} 

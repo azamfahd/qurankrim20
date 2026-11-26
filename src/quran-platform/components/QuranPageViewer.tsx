@@ -2,10 +2,12 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useQuranContext } from '../store/QuranContext';
 import { QuranDataService } from '../services/QuranDataService';
 import { QuranSyncService } from '../services/quranSyncService';
-import { ChevronRight, ChevronLeft, Bookmark, BookOpen, EyeOff, Eye, Play, Pause, Sliders, Maximize2, Sparkles, Copy, Check, X } from 'lucide-react';
+import { ChevronRight, ChevronLeft, EyeOff, Eye, Sliders, Maximize2, Sparkles } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { MUSHAF_THEMES } from '../constants/mushafThemes';
 import { AyahMarker, getCleanSurahName, DecoratedBismillah } from './AyahMarker';
+import { AyahInteractiveAudioCard, ActiveAyahTarget } from './AyahInteractiveAudioCard';
+
 export const QuranPageViewer: React.FC = () => {
   const { 
     currentPage, 
@@ -14,25 +16,26 @@ export const QuranPageViewer: React.FC = () => {
     fontSize, 
     playingAyahNumber, 
     isAudioPlaying,
-    setIsAudioPlaying,
+    isAudioSessionActive,
     setPlayingAyahNumber,
     currentSurah,
     setCurrentSurah,
     currentAyah,
     setCurrentAyah,
     setSurahAndAyah,
+    startAudioPlayback,
     setCurrentView,
-    setReadingMode,
-    setShowSettingsModal,
     openSurahSettings,
     isImmersive,
-    setIsImmersive
+    setIsImmersive,
+    rangePickMode,
+    rangePickOrigin,
+    completeRangePickTap
   } = useQuranContext();
 
   const [pageData, setPageData] = useState<any>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [activeAyahMenu, setActiveAyahMenu] = useState<string | null>(null);
-  const [copiedAyahId, setCopiedAyahId] = useState<string | null>(null);
   const [bookmarks, setBookmarks] = useState<{surah: number, ayah: number}[]>([]);
   const [markedVerses, setMarkedVerses] = useState<Record<string, boolean>>({});
 
@@ -58,11 +61,14 @@ export const QuranPageViewer: React.FC = () => {
   const lastScrollTop = useRef<number>(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const isAutoScrollingRef = useRef<boolean>(false);
+  const scrollRafRef = useRef<number | null>(null);
 
   const themeConfig = MUSHAF_THEMES.find(t => t.id === mushafTheme) || MUSHAF_THEMES[0];
 
   const currentSurahRef = useRef(currentSurah);
   const currentAyahRef = useRef(currentAyah);
+  const isAudioPlayingRef = useRef(isAudioPlaying);
+  const isAudioSessionActiveRef = useRef(isAudioSessionActive);
 
   useEffect(() => {
     currentSurahRef.current = currentSurah;
@@ -72,18 +78,34 @@ export const QuranPageViewer: React.FC = () => {
     currentAyahRef.current = currentAyah;
   }, [currentAyah]);
 
+  useEffect(() => {
+    isAudioPlayingRef.current = isAudioPlaying;
+  }, [isAudioPlaying]);
+
+  useEffect(() => {
+    isAudioSessionActiveRef.current = isAudioSessionActive;
+  }, [isAudioSessionActive]);
+
   // Fetch Page Data when currentPage changes
   useEffect(() => {
+    let active = true;
     const fetchPage = async () => {
       isAutoScrollingRef.current = true; // Block scroll detection immediately on page load initiation
       setLoading(true);
       const data = await QuranDataService.getPage(currentPage);
+      if (!active) return;
+
       setPageData(data);
       setLoading(false);
       setActiveAyahMenu(null);
       setRevealedWords(new Set());
       setIsHeaderVisible(true);
       lastScrollTop.current = 0;
+
+      // Never overwrite active playback position on page load or auto-turn
+      if (isAudioPlayingRef.current || isAudioSessionActiveRef.current) {
+        return;
+      }
 
       if (data && data.ayahs && data.ayahs.length > 0) {
         const latestSurah = currentSurahRef.current;
@@ -93,26 +115,20 @@ export const QuranPageViewer: React.FC = () => {
         const isCurrentAyahOnPage = data.ayahs.some((a: any) => a.surah.number === latestSurah && a.numberInSurah === latestAyah);
         
         if (isCurrentAyahOnPage) {
-          if (!isAudioPlaying) {
-            setPlayingAyahNumber(latestAyah);
-          }
+          setPlayingAyahNumber(latestAyah);
         } else {
-          // If our selected surah is on this page, but maybe not the selected ayah, let's select the first ayah of our surah on this page!
+          // If our selected surah is on this page, select the first ayah of our surah on this page
           const ourSurahAyah = data.ayahs.find((a: any) => a.surah.number === latestSurah);
           if (ourSurahAyah) {
             setCurrentSurah(latestSurah);
             setCurrentAyah(ourSurahAyah.numberInSurah);
-            if (!isAudioPlaying) {
-              setPlayingAyahNumber(ourSurahAyah.numberInSurah);
-            }
+            setPlayingAyahNumber(ourSurahAyah.numberInSurah);
           } else {
             // Otherwise, fall back to the first ayah of the page
             const firstAyah = data.ayahs[0];
             setCurrentSurah(firstAyah.surah.number);
             setCurrentAyah(firstAyah.numberInSurah);
-            if (!isAudioPlaying) {
-              setPlayingAyahNumber(firstAyah.numberInSurah);
-            }
+            setPlayingAyahNumber(firstAyah.numberInSurah);
           }
         }
       }
@@ -123,16 +139,22 @@ export const QuranPageViewer: React.FC = () => {
     setBookmarks(savedBookmarks);
     const savedMarked = JSON.parse(localStorage.getItem('quran_marked_verses') || '{}');
     setMarkedVerses(savedMarked);
+
+    return () => {
+      active = false;
+    };
   }, [currentPage]);
 
-  // Sync Audio Playback with Page numbers
+  // Sync Audio Playback with Page numbers (works for both ayah-by-ayah and smart full-surah tracking)
   useEffect(() => {
-    if (pageData && pageData.ayahs && playingAyahNumber && isAudioPlaying) {
+    let active = true;
+    if (!loading && pageData && pageData.ayahs && playingAyahNumber && isAudioPlaying) {
       // Check if active playing verse belongs to another page
       const ayahOnThisPage = pageData.ayahs.find((a: any) => a.surah.number === currentSurah && a.numberInSurah === playingAyahNumber);
       if (!ayahOnThisPage) {
         // Find page of playing ayah
         QuranDataService.getSurah(currentSurah).then(surah => {
+          if (!active || !isAudioPlayingRef.current) return;
           if (surah && surah.ayahs) {
             const foundAyah = surah.ayahs.find((a: any) => a.numberInSurah === playingAyahNumber);
             if (foundAyah && foundAyah.page && foundAyah.page !== currentPage) {
@@ -143,19 +165,23 @@ export const QuranPageViewer: React.FC = () => {
         });
       }
     }
-  }, [playingAyahNumber, isAudioPlaying, currentSurah]);
+    return () => {
+      active = false;
+    };
+  }, [playingAyahNumber, isAudioPlaying, currentSurah, loading, pageData]);
 
-  // Auto-scroll to target verse on page when currentAyah changes, currentSurah changes, or page loads
+  // Auto-scroll to target verse on page (follows playingAyahNumber while playing, currentAyah otherwise)
   useEffect(() => {
     let scrollEndTimer: NodeJS.Timeout;
     let timer: NodeJS.Timeout;
+    const targetAyahToScroll = (isAudioPlaying && playingAyahNumber) ? playingAyahNumber : currentAyah;
 
     if (!loading && pageData) {
       isAutoScrollingRef.current = true; // Lock scroll detection immediately before scrolling starts
       
       timer = setTimeout(() => {
-        const element = currentAyah 
-          ? document.getElementById(`page-ayah-${currentSurah}-${currentAyah}`)
+        const element = targetAyahToScroll 
+          ? document.getElementById(`page-ayah-${currentSurah}-${targetAyahToScroll}`)
           : null;
         if (element) {
           element.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -166,14 +192,14 @@ export const QuranPageViewer: React.FC = () => {
           // If no matching element, release immediately
           isAutoScrollingRef.current = false;
         }
-      }, 200);
+      }, 150);
 
       return () => {
         clearTimeout(timer);
         clearTimeout(scrollEndTimer);
       };
     }
-  }, [loading, pageData, currentAyah, currentPage, currentSurah]);
+  }, [loading, pageData, currentAyah, currentPage, currentSurah, playingAyahNumber, isAudioPlaying]);
 
   // Dismiss Ayah action menu when tapping outside both the active ayah AND the floating action bar
   useEffect(() => {
@@ -219,73 +245,77 @@ export const QuranPageViewer: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
+
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const container = e.currentTarget;
     const currentScrollTop = container.scrollTop;
     if (currentScrollTop > lastScrollTop.current + 15 && currentScrollTop > 40) {
-      setIsHeaderVisible(false);
+      setIsHeaderVisible((prev) => (prev ? false : prev));
     } else if (currentScrollTop < lastScrollTop.current - 10 || currentScrollTop <= 15) {
-      setIsHeaderVisible(true);
+      setIsHeaderVisible((prev) => (!prev ? true : prev));
     }
     lastScrollTop.current = currentScrollTop;
 
-    // Detect active Surah on scroll only if we are not currently auto-scrolling
-    if (isAutoScrollingRef.current) return;
+    // Detect active Surah on scroll only when idle (never interrupt active audio playback or auto-scroll)
+    if (isAutoScrollingRef.current || isAudioPlayingRef.current) return;
 
-    const containerRect = container.getBoundingClientRect();
-    const sections = container.querySelectorAll('[id^="page-surah-section-"]');
-    
-    const containerTop = containerRect.top;
-    const targetY = containerTop + 120; // 120px from top of container is the reading focal point
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      if (!scrollContainerRef.current || isAutoScrollingRef.current || isAudioPlayingRef.current) return;
 
-    let bestSection: { id: number; distance: number; visibleHeight: number } | null = null;
-    let closestSurahId: number | null = null;
+      const el = scrollContainerRef.current;
+      const containerRect = el.getBoundingClientRect();
+      const sections = el.querySelectorAll('[id^="page-surah-section-"]');
+      const containerTop = containerRect.top;
+      const targetY = containerTop + 120;
 
-    sections.forEach((section: any) => {
-      const rect = section.getBoundingClientRect();
-      const idParts = section.id.split('-');
-      const surahId = parseInt(idParts[idParts.length - 1], 10);
+      let bestSection: { id: number; distance: number; visibleHeight: number } | null = null;
+      let closestSurahId: number | null = null;
 
-      // Check if this section spans the focal point targetY
-      if (rect.top <= targetY && rect.bottom >= targetY) {
-        closestSurahId = surahId;
+      sections.forEach((section: any) => {
+        const rect = section.getBoundingClientRect();
+        const idParts = section.id.split('-');
+        const surahId = parseInt(idParts[idParts.length - 1], 10);
+
+        if (rect.top <= targetY && rect.bottom >= targetY) {
+          closestSurahId = surahId;
+        }
+
+        const distance = Math.abs(rect.top - targetY);
+        const topVisible = Math.max(rect.top, containerRect.top);
+        const bottomVisible = Math.min(rect.bottom, containerRect.bottom);
+        const visibleHeight = Math.max(0, bottomVisible - topVisible);
+
+        if (!bestSection || visibleHeight > bestSection.visibleHeight || (visibleHeight === bestSection.visibleHeight && distance < bestSection.distance)) {
+          bestSection = { id: surahId, distance, visibleHeight };
+        }
+      });
+
+      if (closestSurahId === null && bestSection && bestSection.visibleHeight > 0) {
+        closestSurahId = bestSection.id;
       }
 
-      // Also calculate distance of the section's top to the targetY
-      const distance = Math.abs(rect.top - targetY);
-      
-      // Calculate visible height of this section in the container
-      const topVisible = Math.max(rect.top, containerRect.top);
-      const bottomVisible = Math.min(rect.bottom, containerRect.bottom);
-      const visibleHeight = Math.max(0, bottomVisible - topVisible);
-
-      if (!bestSection || visibleHeight > bestSection.visibleHeight || (visibleHeight === bestSection.visibleHeight && distance < bestSection.distance)) {
-        bestSection = { id: surahId, distance, visibleHeight };
-      }
-    });
-
-    // If no section spanned targetY directly, fallback to the best visible section
-    if (closestSurahId === null && bestSection && bestSection.visibleHeight > 0) {
-      closestSurahId = bestSection.id;
-    }
-
-    if (closestSurahId !== null && closestSurahId !== currentSurah) {
-      // Pause playback if active surah changes due to scroll
-      if (isAudioPlaying) {
-        setIsAudioPlaying(false);
-      }
-      
-      if (pageData && pageData.ayahs) {
-        const firstAyahOfThisSurahOnPage = pageData.ayahs.find((a: any) => a.surah.number === closestSurahId);
-        if (firstAyahOfThisSurahOnPage) {
-          setSurahAndAyah(closestSurahId, firstAyahOfThisSurahOnPage.numberInSurah);
-          setPlayingAyahNumber(firstAyahOfThisSurahOnPage.numberInSurah);
-        } else {
-          setSurahAndAyah(closestSurahId, 1);
-          setPlayingAyahNumber(1);
+      if (closestSurahId !== null && closestSurahId !== currentSurahRef.current) {
+        if (pageData && pageData.ayahs) {
+          const firstAyahOfThisSurahOnPage = pageData.ayahs.find((a: any) => a.surah.number === closestSurahId);
+          if (firstAyahOfThisSurahOnPage) {
+            setSurahAndAyah(closestSurahId, firstAyahOfThisSurahOnPage.numberInSurah);
+            setPlayingAyahNumber(firstAyahOfThisSurahOnPage.numberInSurah);
+          } else {
+            setSurahAndAyah(closestSurahId, 1);
+            setPlayingAyahNumber(1);
+          }
         }
       }
-    }
+    });
   };
 
   const toggleBookmark = (surahNum: number, ayahNum: number) => {
@@ -440,15 +470,14 @@ export const QuranPageViewer: React.FC = () => {
       <div 
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto p-2 sm:p-4 md:p-6 flex items-start justify-center touch-pan-y"
+        className={`flex-1 overflow-y-auto p-2 sm:p-4 md:p-6 ${isAudioSessionActive && !isImmersive ? 'pb-24' : ''} flex items-start justify-center touch-pan-y`}
       >
-        <AnimatePresence mode="wait">
+        <AnimatePresence initial={false}>
           <motion.div
             key={currentPage}
-            initial={{ opacity: 0, x: pageTurnDirection === 'next' ? -30 : 30 }}
+            initial={{ opacity: 0, x: pageTurnDirection === 'next' ? -24 : 24 }}
             animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: pageTurnDirection === 'next' ? 30 : -30 }}
-            transition={{ duration: 0.2, ease: 'easeOut' }}
+            transition={{ duration: 0.16, ease: 'easeOut' }}
             drag="x"
             dragConstraints={{ left: 0, right: 0 }}
             dragElastic={0.15}
@@ -509,6 +538,8 @@ export const QuranPageViewer: React.FC = () => {
                         }
 
                         const isPlayingThisAyah = playingAyahNumber === ayah.numberInSurah && currentSurah === surah.number && isAudioPlaying;
+                        const isPausedSessionAyah = !isAudioPlaying && isAudioSessionActive && playingAyahNumber === ayah.numberInSurah && currentSurah === surah.number;
+                        const isRangeOriginAyah = rangePickMode !== 'idle' && rangePickOrigin?.surah === surah.number && rangePickOrigin?.ayah === ayah.numberInSurah;
                         const isBookmarked = bookmarks.some(b => b.surah === surah.number && b.ayah === ayah.numberInSurah);
                         const isMarked = markedVerses[`${surah.number}_${ayah.numberInSurah}`];
                         const markedClass = isMarked ? 'bg-amber-100/90 dark:bg-amber-950/70 border-b-2 border-amber-500 shadow-xs ring-1 ring-amber-400/40 rounded px-1' : '';
@@ -520,10 +551,15 @@ export const QuranPageViewer: React.FC = () => {
                             onClick={(e) => {
                               if (isMemorizeMode) return;
                               e.stopPropagation();
+                              if (rangePickMode !== 'idle') {
+                                completeRangePickTap(surah.number, ayah.numberInSurah);
+                                setActiveAyahMenu(null);
+                                return;
+                              }
                               const menuId = `${surah.number}-${ayah.numberInSurah}`;
                               setActiveAyahMenu(activeAyahMenu === menuId ? null : menuId);
                             }}
-                            className={`inline relative rounded px-0.5 transition-all duration-300 ${!isMemorizeMode ? 'cursor-pointer hover:bg-amber-500/10' : ''} ${isPlayingThisAyah ? 'bg-[var(--color-primary)]/25 dark:bg-[var(--color-primary)]/40 ring-2 ring-[var(--color-primary)] font-bold text-[var(--color-primary-dark)] dark:text-emerald-300' : activeAyahMenu === `${surah.number}-${ayah.numberInSurah}` ? 'bg-amber-400/25 dark:bg-amber-400/40 ring-2 ring-amber-500 font-bold' : themeConfig.textColor} ${markedClass}`}
+                            className={`inline relative rounded px-0.5 transition-all duration-300 ${!isMemorizeMode ? 'cursor-pointer hover:bg-amber-500/10' : ''} ${isRangeOriginAyah ? 'bg-emerald-500/20 dark:bg-emerald-500/30 ring-2 ring-dashed ring-emerald-500 font-bold' : isPlayingThisAyah ? 'bg-[var(--color-primary)]/25 dark:bg-[var(--color-primary)]/40 ring-2 ring-[var(--color-primary)] font-bold text-[var(--color-primary-dark)] dark:text-emerald-300' : isPausedSessionAyah ? 'bg-amber-500/15 dark:bg-amber-500/25 ring-1 ring-amber-500/60 font-semibold' : activeAyahMenu === `${surah.number}-${ayah.numberInSurah}` ? 'bg-amber-400/25 dark:bg-amber-400/40 ring-2 ring-amber-500 font-bold' : themeConfig.textColor} ${markedClass}`}
                           >
                             {isMarked && (
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[9px] font-bold mx-1 align-middle shadow-xs animate-pulse" title="آية مميزة للتركيز والمراجعة">
@@ -626,156 +662,61 @@ export const QuranPageViewer: React.FC = () => {
         </AnimatePresence>
       </div>
 
-      {/* Floating Ayah Action Bar - Never clipped by top bars or side margins */}
-      <AnimatePresence>
-        {activeAyahMenu !== null && (() => {
+      {/* Unified Interactive Ayah Card / Live Audio Control & Stats Card */}
+      {(() => {
+        let activeTarget: ActiveAyahTarget | null = null;
+        if (activeAyahMenu !== null) {
           const [activeSurahStr, activeAyahStr] = activeAyahMenu.split('-');
           const activeSurahNum = parseInt(activeSurahStr, 10);
           const activeAyahNum = parseInt(activeAyahStr, 10);
           const activeAyahObj = pageData?.ayahs?.find((a: any) => a.surah.number === activeSurahNum && a.numberInSurah === activeAyahNum);
-          const activeSurahName = activeAyahObj?.surah?.name ? getCleanSurahName(activeAyahObj.surah.name) : (primarySurah ? getCleanSurahName(primarySurah.name) : '');
-          const isBookmarked = bookmarks.some(b => b.surah === activeSurahNum && b.ayah === activeAyahNum);
-          const isMarked = !!markedVerses[`${activeSurahNum}_${activeAyahNum}`];
-          const isPlayingThis = playingAyahNumber === activeAyahNum && currentSurah === activeSurahNum && isAudioPlaying;
+          const activeSurahName = activeAyahObj?.surah?.name
+            ? getCleanSurahName(activeAyahObj.surah.name)
+            : (primarySurah ? getCleanSurahName(primarySurah.name) : '');
+          activeTarget = {
+            surahNumber: activeSurahNum,
+            ayahNumber: activeAyahNum,
+            surahName: activeSurahName,
+            text: activeAyahObj?.text
+          };
+        }
 
-          return (
-            <motion.div key="QuranPageViewer-anim-2"
-              id="floating-ayah-page-bar"
-              initial={{ y: 80, opacity: 0, scale: 0.95 }}
-              animate={{ y: 0, opacity: 1, scale: 1 }}
-              exit={{ y: 80, opacity: 0, scale: 0.95 }}
-              transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-              className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[100] w-[92%] max-w-lg bg-white/95 dark:bg-gray-900/95 backdrop-blur-xl border-2 border-amber-500/40 rounded-3xl p-3 sm:p-4 shadow-2xl flex flex-col gap-2.5 text-gray-900 dark:text-white pointer-events-auto"
-              onClick={(e) => e.stopPropagation()}
-              onTouchStart={(e) => e.stopPropagation()}
-              onTouchEnd={(e) => e.stopPropagation()}
-            >
-              {/* Header */}
-              <div className="flex items-center justify-between px-1 pb-2 border-b border-gray-100 dark:border-gray-800 select-none">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-full bg-emerald-500/10 dark:bg-emerald-500/20 text-[var(--color-primary)] dark:text-emerald-400 font-bold flex items-center justify-center text-xs">
-                    {activeAyahNum}
-                  </div>
-                  <span className="font-bold text-sm sm:text-base font-serif text-[var(--color-primary-dark)] dark:text-emerald-300">
-                    سُورَةُ {activeSurahName} • الآية {activeAyahNum}
-                  </span>
-                </div>
+        const activePlayingObj = playingAyahNumber
+          ? pageData?.ayahs?.find((a: any) => a.surah.number === currentSurah && a.numberInSurah === playingAyahNumber)
+          : null;
 
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setActiveAyahMenu(null);
-                  }}
-                  className="p-1 rounded-full hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-400 hover:text-gray-600 transition-colors cursor-pointer"
-                  title="إغلاق القائمة"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-
-              {/* Actions Grid */}
-              <div className="grid grid-cols-5 gap-1.5 sm:gap-2 pt-1 select-none">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (isPlayingThis) {
-                      setIsAudioPlaying(false);
-                    } else {
-                      setSurahAndAyah(activeSurahNum, activeAyahNum);
-                      setPlayingAyahNumber(activeAyahNum);
-                      setIsAudioPlaying(true);
-                    }
-                  }}
-                  className={`flex flex-col items-center justify-center gap-1 p-2 rounded-2xl transition-all border cursor-pointer ${
-                    isPlayingThis
-                      ? 'bg-emerald-600 text-white border-emerald-500 shadow-md'
-                      : 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-200/60 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100/80 active:scale-95'
-                  }`}
-                >
-                  {isPlayingThis ? <Pause size={18} /> : <Play size={18} />}
-                  <span className="text-xs font-bold">
-                    {isPlayingThis ? 'إيقاف' : 'استماع'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSurahAndAyah(activeSurahNum, activeAyahNum);
-                    setCurrentView('tafsir');
-                    setActiveAyahMenu(null);
-                  }}
-                  className="flex flex-col items-center justify-center gap-1 p-2 bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200/60 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 hover:bg-amber-100/80 active:scale-95 rounded-2xl transition-all cursor-pointer"
-                >
-                  <BookOpen size={18} className="text-amber-600 dark:text-amber-400" />
-                  <span className="text-xs font-bold">التفسير</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleMarkVerse(activeSurahNum, activeAyahNum);
-                  }}
-                  className={`flex flex-col items-center justify-center gap-1 p-2 rounded-2xl transition-all border cursor-pointer active:scale-95 ${
-                    isMarked
-                      ? 'bg-amber-500 text-white border-amber-600 shadow-md'
-                      : 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-750'
-                  }`}
-                >
-                  <Sparkles size={18} className={isMarked ? 'fill-current' : 'text-amber-500'} />
-                  <span className="text-xs font-bold">
-                    {isMarked ? 'مميزة' : 'تمييز'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleBookmark(activeSurahNum, activeAyahNum);
-                  }}
-                  className={`flex flex-col items-center justify-center gap-1 p-2 rounded-2xl transition-all border cursor-pointer active:scale-95 ${
-                    isBookmarked
-                      ? 'bg-emerald-700 text-white border-emerald-800 shadow-md'
-                      : 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-750'
-                  }`}
-                >
-                  <Bookmark size={18} className={isBookmarked ? 'fill-current' : ''} />
-                  <span className="text-xs font-bold">
-                    {isBookmarked ? 'محفوظة' : 'حفظ'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (activeAyahObj?.text) {
-                      navigator.clipboard.writeText(`﴿ ${activeAyahObj.text} ﴾ [سورة ${activeSurahName}: ${activeAyahNum}]`);
-                      setCopiedAyahId(activeAyahMenu);
-                      setTimeout(() => setCopiedAyahId(null), 2000);
-                    }
-                  }}
-                  className="flex flex-col items-center justify-center gap-1 p-2 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-750 active:scale-95 rounded-2xl transition-all cursor-pointer"
-                >
-                  {copiedAyahId === activeAyahMenu ? (
-                    <Check size={18} className="text-emerald-500" />
-                  ) : (
-                    <Copy size={18} />
-                  )}
-                  <span className="text-xs font-bold">
-                    {copiedAyahId === activeAyahMenu ? 'تم النسخ' : 'نسخ'}
-                  </span>
-                </button>
-              </div>
-            </motion.div>
-          );
-        })()}
-      </AnimatePresence>
+        return (
+          <AyahInteractiveAudioCard
+            containerId="floating-ayah-page-bar"
+            activeAyahTarget={activeTarget}
+            onCloseAyahTarget={() => setActiveAyahMenu(null)}
+            activePlayingAyahText={activePlayingObj?.text}
+            isAyahBookmarked={(sNum, aNum) => bookmarks.some(b => b.surah === sNum && b.ayah === aNum)}
+            isAyahMarked={(sNum, aNum) => !!markedVerses[`${sNum}_${aNum}`]}
+            onToggleBookmark={toggleBookmark}
+            onToggleMarkVerse={toggleMarkVerse}
+            onOpenTafsir={(sNum, aNum) => {
+              setSurahAndAyah(sNum, aNum);
+              setCurrentView('tafsir');
+            }}
+            onJumpToPlayingAyah={async (sNum, aNum) => {
+              const el = document.getElementById(`page-ayah-${sNum}-${aNum}`);
+              if (el) {
+                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                return;
+              }
+              try {
+                const surah = await QuranDataService.getSurah(sNum);
+                const found = surah?.ayahs?.find((a: any) => a.numberInSurah === aNum);
+                if (found?.page && found.page !== currentPage) {
+                  isAutoScrollingRef.current = true;
+                  setCurrentPage(found.page);
+                }
+              } catch {}
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };

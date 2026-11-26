@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { 
   ChevronRight, 
   ChevronLeft, 
@@ -7,11 +7,11 @@ import {
   Pause, 
   Minimize2, 
   BookOpen, 
-  AlignJustify, 
   Sparkles, 
   Check, 
   ChevronUp, 
-  ChevronDown 
+  ChevronDown,
+  Square
 } from 'lucide-react';
 import { useQuranContext } from '../store/QuranContext';
 import { MUSHAF_THEMES } from '../constants/mushafThemes';
@@ -23,20 +23,18 @@ export const FloatingImmersiveBar: React.FC = () => {
     currentPage,
     setCurrentPage,
     currentSurah,
-    setCurrentSurah,
+    currentAyah,
     fontSize,
     setFontSize,
     mushafTheme,
     setMushafTheme,
-    readingMode,
-    setReadingMode,
     isAudioPlaying,
     setIsAudioPlaying,
+    isAudioSessionActive,
+    stopAudioPlayback,
     playingAyahNumber,
-    setPlayingAyahNumber,
-    setShowSettingsModal,
-    openSurahSettings,
-    setCurrentView
+    startAudioPlayback,
+    openSurahSettings
   } = useQuranContext();
 
   const [isExpanded, setIsExpanded] = useState<boolean>(true);
@@ -72,17 +70,6 @@ export const FloatingImmersiveBar: React.FC = () => {
     }
   }, [isImmersive]);
 
-  // Request native fullscreen if available
-  const toggleNativeFullscreen = () => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
-      setIsImmersive(true);
-    } else {
-      document.exitFullscreen().catch(() => {});
-      setIsImmersive(false);
-    }
-  };
-
   const handlePageSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const p = parseInt(inputPageVal, 10);
@@ -101,16 +88,14 @@ export const FloatingImmersiveBar: React.FC = () => {
       style={{ bottom: 'max(1rem, calc(0.75rem + var(--safe-area-bottom, 0px)))' }}
       dir="rtl"
     >
-      <AnimatePresence mode="wait">
-        {isExpanded ? (
-          <motion.div
-            key="immersive-bar-expanded"
-            initial={{ opacity: 0, y: 30, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 30, scale: 0.95 }}
-            transition={{ duration: 0.25, ease: 'easeOut' }}
-            className="bg-gray-900/90 dark:bg-gray-950/95 backdrop-blur-xl text-white rounded-3xl p-2 sm:p-2.5 shadow-2xl border border-white/10 flex items-center gap-1.5 sm:gap-3 max-w-[95vw] overflow-x-auto no-scrollbar"
-          >
+      {isExpanded ? (
+        <motion.div
+          key="immersive-bar-expanded"
+          initial={{ opacity: 0, y: 16, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.18, ease: 'easeOut' }}
+          className="bg-gray-900/90 dark:bg-gray-950/95 backdrop-blur-xl text-white rounded-3xl p-2 sm:p-2.5 shadow-2xl border border-white/10 flex items-center gap-1.5 sm:gap-3 max-w-[95vw] overflow-x-auto no-scrollbar"
+        >
             {/* Exit Immersive / Fullscreen */}
             <button
               onClick={() => {
@@ -128,80 +113,54 @@ export const FloatingImmersiveBar: React.FC = () => {
 
             <div className="h-6 w-px bg-white/15 shrink-0" />
 
-            {/* Page Navigation Controls (Page Mode) */}
-            {readingMode === 'page' && (
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  onClick={() => currentPage > 1 && setCurrentPage(currentPage - 1)}
-                  disabled={currentPage <= 1}
-                  className="p-2 rounded-xl hover:bg-white/10 disabled:opacity-30 text-white transition-colors"
-                  title="الصفحة السابقة"
-                >
-                  <ChevronRight size={18} />
-                </button>
-
-                {showPageInput ? (
-                  <form onSubmit={handlePageSubmit} className="flex items-center gap-1">
-                    <input
-                      type="number"
-                      min={1}
-                      max={604}
-                      value={inputPageVal}
-                      onChange={(e) => setInputPageVal(e.target.value)}
-                      placeholder={`${currentPage}`}
-                      autoFocus
-                      className="w-14 px-2 py-1 bg-black/40 border border-white/20 rounded-lg text-center text-xs font-bold text-amber-300 focus:outline-none focus:ring-1 focus:ring-amber-400"
-                    />
-                    <button type="submit" className="p-1 rounded-lg bg-amber-600 text-xs font-bold px-2">
-                      انتقال
-                    </button>
-                  </form>
-                ) : (
-                  <button
-                    onClick={() => {
-                      setShowPageInput(true);
-                      setInputPageVal(`${currentPage}`);
-                    }}
-                    className="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-amber-300 transition-colors flex items-center gap-1"
-                    title="انتقال مباشر إلى صفحة"
-                  >
-                    <span>صفحة {currentPage}</span>
-                    <span className="text-[10px] opacity-60">/ 604</span>
-                  </button>
-                )}
-
-                <button
-                  onClick={() => currentPage < 604 && setCurrentPage(currentPage + 1)}
-                  disabled={currentPage >= 604}
-                  className="p-2 rounded-xl hover:bg-white/10 disabled:opacity-30 text-white transition-colors"
-                  title="الصفحة التالية"
-                >
-                  <ChevronLeft size={18} />
-                </button>
-              </div>
-            )}
-
-            {/* Reading Mode Switcher */}
-            <div className="flex items-center bg-white/10 p-0.5 rounded-xl shrink-0">
+            {/* Page Navigation Controls */}
+            <div className="flex items-center gap-1 shrink-0">
               <button
-                onClick={() => setReadingMode('page')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
-                  readingMode === 'page' ? 'bg-amber-600 text-white shadow-sm' : 'text-gray-300 hover:text-white'
-                }`}
-                title="عرض الصفحات التقليدية"
+                onClick={() => currentPage > 1 && setCurrentPage(currentPage - 1)}
+                disabled={currentPage <= 1}
+                className="p-2 rounded-xl hover:bg-white/10 disabled:opacity-30 text-white transition-colors"
+                title="الصفحة السابقة"
               >
-                <BookOpen size={14} />
-                <span className="hidden sm:inline">صفحات</span>
+                <ChevronRight size={18} />
               </button>
+
+              {showPageInput ? (
+                <form onSubmit={handlePageSubmit} className="flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={1}
+                    max={604}
+                    value={inputPageVal}
+                    onChange={(e) => setInputPageVal(e.target.value)}
+                    placeholder={`${currentPage}`}
+                    autoFocus
+                    className="w-14 px-2 py-1 bg-black/40 border border-white/20 rounded-lg text-center text-xs font-bold text-amber-300 focus:outline-none focus:ring-1 focus:ring-amber-400"
+                  />
+                  <button type="submit" className="p-1 rounded-lg bg-amber-600 text-xs font-bold px-2">
+                    انتقال
+                  </button>
+                </form>
+              ) : (
+                <button
+                  onClick={() => {
+                    setShowPageInput(true);
+                    setInputPageVal(`${currentPage}`);
+                  }}
+                  className="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-amber-300 transition-colors flex items-center gap-1"
+                  title="انتقال مباشر إلى صفحة"
+                >
+                  <span>صفحة {currentPage}</span>
+                  <span className="text-[10px] opacity-60">/ 604</span>
+                </button>
+              )}
+
               <button
-                onClick={() => setReadingMode('scroll')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
-                  readingMode === 'scroll' ? 'bg-amber-600 text-white shadow-sm' : 'text-gray-300 hover:text-white'
-                }`}
-                title="عرض التمرير المستمر"
+                onClick={() => currentPage < 604 && setCurrentPage(currentPage + 1)}
+                disabled={currentPage >= 604}
+                className="p-2 rounded-xl hover:bg-white/10 disabled:opacity-30 text-white transition-colors"
+                title="الصفحة التالية"
               >
-                <AlignJustify size={14} />
-                <span className="hidden sm:inline">تمرير</span>
+                <ChevronLeft size={18} />
               </button>
             </div>
 
@@ -247,16 +206,41 @@ export const FloatingImmersiveBar: React.FC = () => {
 
             <div className="h-6 w-px bg-white/15 shrink-0" />
 
-            {/* Audio Quick Play/Pause */}
-            <button
-              onClick={() => setIsAudioPlaying(!isAudioPlaying)}
-              className={`p-2.5 rounded-2xl font-bold transition-all flex items-center gap-1.5 shrink-0 active:scale-95 ${
-                isAudioPlaying ? 'bg-amber-500 text-white shadow-lg shadow-amber-500/30' : 'bg-white/10 hover:bg-white/20 text-white'
-              }`}
-              title={isAudioPlaying ? 'إيقاف التلاوة' : 'تشغيل التلاوة الصوتية'}
-            >
-              {isAudioPlaying ? <Pause size={18} /> : <Play size={18} />}
-            </button>
+            {/* Audio Quick Play/Pause + Live Ayah Indicator + Stop */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                onClick={() => {
+                  if (isAudioPlaying) {
+                    setIsAudioPlaying(false);
+                  } else if (playingAyahNumber || isAudioSessionActive) {
+                    setIsAudioPlaying(true);
+                  } else {
+                    startAudioPlayback(currentSurah, currentAyah || 1);
+                  }
+                }}
+                className={`px-2.5 py-2 rounded-2xl font-bold transition-all flex items-center gap-1.5 shrink-0 active:scale-95 text-xs ${
+                  isAudioPlaying ? 'bg-amber-500 text-white shadow-lg shadow-amber-500/30' : 'bg-white/10 hover:bg-white/20 text-white'
+                }`}
+                title={isAudioPlaying ? 'إيقاف مؤقت' : 'تشغيل التلاوة الصوتية'}
+              >
+                {isAudioPlaying ? <Pause size={16} /> : <Play size={16} />}
+                {isAudioSessionActive && (
+                  <span className="tabular-nums whitespace-nowrap">
+                    {playingAyahNumber ? `آية ${playingAyahNumber}` : 'سورة كاملة'}
+                  </span>
+                )}
+              </button>
+
+              {isAudioSessionActive && (
+                <button
+                  onClick={stopAudioPlayback}
+                  className="p-2 rounded-xl bg-red-500/20 hover:bg-red-500/35 text-red-200 hover:text-white transition-all shrink-0 active:scale-95"
+                  title="إنهاء الاستماع"
+                >
+                  <Square size={14} className="fill-current" />
+                </button>
+              )}
+            </div>
 
             {/* Surah Settings Shortcut */}
             <button
@@ -278,24 +262,23 @@ export const FloatingImmersiveBar: React.FC = () => {
             </button>
           </motion.div>
         ) : (
-          <motion.div
-            key="immersive-bar-collapsed"
-            initial={{ opacity: 0, scale: 0.8 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.8 }}
-            className="flex items-center gap-2"
+        <motion.div
+          key="immersive-bar-collapsed"
+          initial={{ opacity: 0, scale: 0.9 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.16, ease: 'easeOut' }}
+          className="flex items-center gap-2"
+        >
+          <button
+            onClick={() => setIsExpanded(true)}
+            className="px-4 py-2.5 rounded-full bg-gray-900/90 dark:bg-gray-950/95 backdrop-blur-md text-amber-300 hover:text-white font-bold text-xs border border-white/20 shadow-2xl flex items-center gap-2 transition-all hover:scale-105 active:scale-95 cursor-pointer"
           >
-            <button
-              onClick={() => setIsExpanded(true)}
-              className="px-4 py-2.5 rounded-full bg-gray-900/90 dark:bg-gray-950/95 backdrop-blur-md text-amber-300 hover:text-white font-bold text-xs border border-white/20 shadow-2xl flex items-center gap-2 transition-all hover:scale-105 active:scale-95 cursor-pointer"
-            >
-              <BookOpen size={16} />
-              <span>أدوات القراءة (صفحة {currentPage})</span>
-              <ChevronUp size={16} />
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            <BookOpen size={16} />
+            <span>أدوات القراءة (صفحة {currentPage})</span>
+            <ChevronUp size={16} />
+          </button>
+        </motion.div>
+      )}
     </div>
   );
 };

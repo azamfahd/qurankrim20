@@ -33,12 +33,18 @@ export class ResilientDownloader {
       return false;
     }
 
-    // Inspect first 64 bytes to ensure it does not start with HTML tags like <!DOCTYPE or <html
+    // Inspect first 64 bytes to ensure it does not start with HTML/XML/JSON error payloads
     try {
       const slice = blob.slice(0, 64);
       const text = await slice.text();
       const trimmed = text.trim().toLowerCase();
-      if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html') || trimmed.startsWith('<head') || trimmed.startsWith('<?xml')) {
+      if (
+        trimmed.startsWith('<!doctype') ||
+        trimmed.startsWith('<html') ||
+        trimmed.startsWith('<head') ||
+        trimmed.startsWith('<?xml') ||
+        trimmed.startsWith('{')
+      ) {
         return false;
       }
     } catch {

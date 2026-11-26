@@ -40,15 +40,18 @@ export const EmotionForm: React.FC<EmotionFormProps> = ({ onSubmit, isLoading, i
     adjustHeight();
   }, [text]);
 
-  // Draft persistence
+  // Debounced draft persistence to avoid synchronous localStorage writes on every keystroke
   useEffect(() => {
-    try {
-      if (text) {
-        localStorage.setItem('anis_chat_draft', text);
-      } else {
-        localStorage.removeItem('anis_chat_draft');
-      }
-    } catch (e) {}
+    const timer = setTimeout(() => {
+      try {
+        if (text) {
+          localStorage.setItem('anis_chat_draft', text);
+        } else {
+          localStorage.removeItem('anis_chat_draft');
+        }
+      } catch (e) {}
+    }, 300);
+    return () => clearTimeout(timer);
   }, [text]);
 
   // Check speech recognition support
@@ -198,8 +201,8 @@ export const EmotionForm: React.FC<EmotionFormProps> = ({ onSubmit, isLoading, i
                 : ''
           }`}
         >
-          {/* Subtle Quranic Arabesque/Paper Texture Feel */}
-          <div className="absolute inset-0 opacity-[0.03] bg-[url('https://www.transparenttextures.com/patterns/arabesque.png')] pointer-events-none rounded-2xl sm:rounded-3xl" />
+          {/* Subtle Quranic Paper Texture Feel (zero external request) */}
+          <div className="absolute inset-0 opacity-[0.04] bg-[radial-gradient(#b45309_1px,transparent_1px)] [background-size:16px_16px] pointer-events-none rounded-2xl sm:rounded-3xl" />
 
           {/* Top 3D Golden/Emerald Specular Light Line */}
           <div className="absolute top-0 inset-x-4 sm:inset-x-6 h-[1.5px] bg-gradient-to-r from-transparent via-amber-300 to-transparent pointer-events-none rounded-full" />

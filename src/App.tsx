@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useCallback, Suspense } from "react";
 import Header from "./components/Header";
 import { EmotionForm } from "./components/EmotionForm";
 import { ResultCard } from "./components/ResultCard";
@@ -16,7 +16,6 @@ import {
 } from "./services/adhanService";
 import { LocationService } from "./services/locationService";
 import { LocationPromptBanner } from "./components/LocationPromptBanner";
-import { getCurrentHijriDate, getHijriReminders } from "./utils/hijri";
 import { InstallPrompt } from "./components/InstallPrompt";
 import { ApkUpdateBanner } from "./components/ApkUpdateBanner";
 import { UpdateNotifier } from "./components/UpdateNotifier";
@@ -61,8 +60,8 @@ import { motion, AnimatePresence } from "framer-motion";
 import { APP_VERSION, triggerApkDownload } from "./utils/apkConfig";
 import { ApkVersionInfo } from "./components/ApkUpdateBanner";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { Suspense } from "react";
 import { lazyWithRetry } from "./utils/lazyWithRetry";
+import { sortSessionsNewestFirst } from "./utils/sessionUtils";
 import { DhikrReminderService, DEFAULT_DHIKR_SETTINGS } from "./services/dhikrReminderService";
 import { DhikrFloatingBanner } from "./components/DhikrFloatingBanner";
 import { AppStatePreservation } from "./services/appStatePreservation";
@@ -284,10 +283,10 @@ const App: React.FC = () => {
     return {};
   });
 
-  const openQuran = (surah?: number, ayah?: number, view: any = "index") => {
+  const openQuran = useCallback((surah?: number, ayah?: number, view: any = "index") => {
     setQuranInitialState({ surah, ayah, view });
     setIsQuranPlatformOpen(true);
-  };
+  }, []);
   const [isBookmarksOpen, setIsBookmarksOpen] = useState(
     () => initialPreservedState?.activeView === "bookmarks"
   );
@@ -340,8 +339,6 @@ const App: React.FC = () => {
     }
   });
 
-  const todayHijri = getCurrentHijriDate(hijriOffset);
-  const todayReminders = getHijriReminders(todayHijri);
   const [loadingText, setLoadingText] = useState(LOADING_MESSAGES[0]);
 
   const [settings, setSettings] = useState<UserSettings>(() => {
@@ -425,40 +422,19 @@ const App: React.FC = () => {
     return () => unsub();
   }, []);
 
-  // Live Accurate Adhan & Dhikr Checker
+  // Live Accurate Adhan & Dhikr Initialization (non-blocking)
   useEffect(() => {
     AdhanAudioEngine.setupInteractionAudioUnlock();
-    AdhanOfflineManager.seedLocalAssets(settings.adhanSettings);
-    DhikrReminderService.init(settings.dhikrReminderSettings);
-
-    // Idle-time prefetching of all feature modals for instantaneous (0ms) opening
-    const preloadModals = () => {
-      import("./quran-platform/QuranPlatformModal").catch(() => {});
-      import("./components/TasbihModal").catch(() => {});
-      import("./components/AdhkarModal").catch(() => {});
-      import("./components/HijriCalendarModal").catch(() => {});
-      import("./components/ProphetsModal").catch(() => {});
-      import("./components/MiraclesModal").catch(() => {});
-      import("./components/QiblaModal").catch(() => {});
-      import("./components/ZakatCalculatorModal").catch(() => {});
-      import("./components/NamesOfAllahModal").catch(() => {});
-      import("./components/BookmarksModal").catch(() => {});
-      import("./components/AgriculturalCalendarModal").catch(() => {});
-      import("./components/SettingsModal").catch(() => {});
-      import("./components/DhikrSettingsModal").catch(() => {});
-      import("./components/AdhanSettingsModal").catch(() => {});
-      import("./components/AboutModal").catch(() => {});
-      import("./components/FeedbackModal").catch(() => {});
-      import("./components/HistoryModal").catch(() => {});
+    const dhikrTimer = setTimeout(() => {
+      DhikrReminderService.init(settingsRef.current.dhikrReminderSettings);
+    }, 800);
+    const seedTimer = setTimeout(() => {
+      AdhanOfflineManager.seedLocalAssets(settingsRef.current.adhanSettings);
+    }, 3500);
+    return () => {
+      clearTimeout(dhikrTimer);
+      clearTimeout(seedTimer);
     };
-
-    if (typeof window !== "undefined") {
-      if ("requestIdleCallback" in window) {
-        (window as any).requestIdleCallback(preloadModals, { timeout: 2000 });
-      } else {
-        setTimeout(preloadModals, 1200);
-      }
-    }
   }, []);
 
   // Smart Radar Automatic & Manual Update Checker is managed uniformly by UpdateNotifier and AppUpdateService
@@ -636,23 +612,15 @@ const App: React.FC = () => {
       checkAdhan();
     };
 
-    const handlePointerDown = () => {
-      AdhanAudioEngine.unlockAudioContext();
-    };
-
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("focus", handleFocus);
     window.addEventListener("pageshow", handleFocus);
-    window.addEventListener("pointerdown", handlePointerDown, {
-      passive: true,
-    });
 
     return () => {
       clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("focus", handleFocus);
       window.removeEventListener("pageshow", handleFocus);
-      window.removeEventListener("pointerdown", handlePointerDown);
       if (
         typeof navigator !== "undefined" &&
         "serviceWorker" in navigator &&
@@ -684,27 +652,30 @@ const App: React.FC = () => {
 
   const [showPromoBanner, setShowPromoBanner] = useState(false);
 
-  const showToast = (message: string, type: ToastType = "info") => {
+  const showToast = useCallback((message: string, type: ToastType = "info") => {
     setToast({ message, type, isVisible: true });
-  };
+  }, []);
 
   const [sessions, setSessions] = useState<ChatSession[]>(() => {
     try {
       const saved = localStorage.getItem("anis_history");
-      return saved ? JSON.parse(saved) : [];
+      return saved ? sortSessionsNewestFirst(JSON.parse(saved)) : [];
     } catch (e) {
       console.error("Failed to load history", e);
       return [];
     }
   });
 
-  // Initialize Dexie IndexedDB Local Storage, SQLite Native bridge, and register auto-sync listeners
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
+  // Initialize Dexie IndexedDB Local Storage, SQLite Native bridge, and register auto-sync listeners ONCE
   useEffect(() => {
     LocalDatabaseService.init()
       .then(async () => {
         const localSessions = await LocalDatabaseService.getAllSessions();
         if (localSessions && localSessions.length > 0) {
-          setSessions(localSessions);
+          setSessions(sortSessionsNewestFirst(localSessions));
         }
       })
       .catch((err) => {
@@ -713,10 +684,10 @@ const App: React.FC = () => {
 
     // Start auto-sync on network reconnect & app visibility
     SyncService.initAutoSync(
-      () => settings.uid,
-      () => settings
+      () => settingsRef.current.uid,
+      () => settingsRef.current
     );
-  }, [settings]);
+  }, []);
 
   // Continuously persist the current active view and detailed sub-state
   useEffect(() => {
@@ -765,162 +736,90 @@ const App: React.FC = () => {
     quranInitialState,
   ]);
 
-  // Register Capacitor App State listeners and Android Hardware Back Button logic
+  const activeChatRef = useRef({ messages, currentSessionId });
+  activeChatRef.current = { messages, currentSessionId };
+
+  const handleHardwareBackRef = useRef<() => boolean>(() => false);
+  handleHardwareBackRef.current = () => {
+    // 1. Check inside ProphetsModal detail
+    const prophetSelected = localStorage.getItem("anis_prophet_selected_id");
+    if (isProphetsOpen && prophetSelected) {
+      appEventBus.emit("NAVIGATE_BACK_MODAL_DETAIL", { modal: "prophets" });
+      return true;
+    }
+
+    // 2. Check inside MiraclesModal detail
+    const miracleSelected = localStorage.getItem(
+      "anis_miracle_selected_category_id"
+    );
+    if (isMiraclesOpen && miracleSelected) {
+      appEventBus.emit("NAVIGATE_BACK_MODAL_DETAIL", { modal: "miracles" });
+      return true;
+    }
+
+    // 3. Close open modal or sidebar step by step
+    if (isLocationModalOpen) { setIsLocationModalOpen(false); return true; }
+    if (isInstallModalOpen) { setIsInstallModalOpen(false); return true; }
+    if (isApkUpdateBannerOpen) { setIsApkUpdateBannerOpen(false); return true; }
+    if (isFeedbackOpen) { setIsFeedbackOpen(false); return true; }
+    if (isAboutOpen) { setIsAboutOpen(false); return true; }
+    if (isDhikrReminderOpen) { setIsDhikrReminderOpen(false); return true; }
+    if (isAdhanSettingsOpen) { setIsAdhanSettingsOpen(false); return true; }
+    if (isSettingsOpen) { setIsSettingsOpen(false); return true; }
+    if (isHistoryOpen) { setIsHistoryOpen(false); return true; }
+    if (isBookmarksOpen) { setIsBookmarksOpen(false); return true; }
+    if (isAgriCalendarOpen) { setIsAgriCalendarOpen(false); return true; }
+    if (isHijriOpen) { setIsHijriOpen(false); return true; }
+    if (isZakatOpen) { setIsZakatOpen(false); return true; }
+    if (isQiblaOpen) { setIsQiblaOpen(false); return true; }
+    if (isNamesOfAllahOpen) { setIsNamesOfAllahOpen(false); return true; }
+    if (isMiraclesOpen) { setIsMiraclesOpen(false); return true; }
+    if (isProphetsOpen) { setIsProphetsOpen(false); return true; }
+    if (isAdhkarOpen) { setIsAdhkarOpen(false); return true; }
+    if (isTasbihOpen) { setIsTasbihOpen(false); return true; }
+    if (isQuranPlatformOpen) { setIsQuranPlatformOpen(false); return true; }
+    if (isSidebarOpen) { setIsSidebarOpen(false); return true; }
+
+    return false;
+  };
+
+  // Register Capacitor App State listeners and Android Hardware Back Button logic ONCE
   useEffect(() => {
     NativeNotificationService.initNativeListeners();
 
+    const handleShowToastEvent = (e: any) => {
+      const detail = e?.detail;
+      if (detail && detail.message) {
+        showToast(detail.message, detail.type || 'error');
+      }
+    };
+    window.addEventListener('show_toast', handleShowToastEvent);
+
     const cleanupListeners = AppStatePreservation.initListeners(
       () => {
-        // App is backgrounded / minimized to floating window -> flush active chat and state immediately
         try {
-          localStorage.setItem("anis_active_chat", JSON.stringify(messages));
-          if (currentSessionId) {
-            localStorage.setItem("anis_active_session_id", currentSessionId);
+          const { messages: curMsgs, currentSessionId: curSid } = activeChatRef.current;
+          localStorage.setItem("anis_active_chat", JSON.stringify(curMsgs));
+          if (curSid) {
+            localStorage.setItem("anis_active_session_id", curSid);
           }
         } catch (e) {}
       },
       () => {
-        // App is resumed -> unlock audio context and check state
         AdhanAudioEngine.unlockAudioContext();
       }
     );
 
     const cleanupBack = AppStatePreservation.initHardwareBackButton(() => {
-      // 1. Check inside ProphetsModal detail
-      const prophetSelected = localStorage.getItem("anis_prophet_selected_id");
-      if (isProphetsOpen && prophetSelected) {
-        appEventBus.emit("NAVIGATE_BACK_MODAL_DETAIL", { modal: "prophets" });
-        return true;
-      }
-
-      // 2. Check inside MiraclesModal detail
-      const miracleSelected = localStorage.getItem(
-        "anis_miracle_selected_category_id"
-      );
-      if (isMiraclesOpen && miracleSelected) {
-        appEventBus.emit("NAVIGATE_BACK_MODAL_DETAIL", { modal: "miracles" });
-        return true;
-      }
-
-      // 3. Close open modal or sidebar step by step
-      if (isLocationModalOpen) {
-        setIsLocationModalOpen(false);
-        return true;
-      }
-      if (isInstallModalOpen) {
-        setIsInstallModalOpen(false);
-        return true;
-      }
-      if (isApkUpdateBannerOpen) {
-        setIsApkUpdateBannerOpen(false);
-        return true;
-      }
-      if (isFeedbackOpen) {
-        setIsFeedbackOpen(false);
-        return true;
-      }
-      if (isAboutOpen) {
-        setIsAboutOpen(false);
-        return true;
-      }
-      if (isDhikrReminderOpen) {
-        setIsDhikrReminderOpen(false);
-        return true;
-      }
-      if (isAdhanSettingsOpen) {
-        setIsAdhanSettingsOpen(false);
-        return true;
-      }
-      if (isSettingsOpen) {
-        setIsSettingsOpen(false);
-        return true;
-      }
-      if (isHistoryOpen) {
-        setIsHistoryOpen(false);
-        return true;
-      }
-      if (isBookmarksOpen) {
-        setIsBookmarksOpen(false);
-        return true;
-      }
-      if (isAgriCalendarOpen) {
-        setIsAgriCalendarOpen(false);
-        return true;
-      }
-      if (isHijriOpen) {
-        setIsHijriOpen(false);
-        return true;
-      }
-      if (isZakatOpen) {
-        setIsZakatOpen(false);
-        return true;
-      }
-      if (isQiblaOpen) {
-        setIsQiblaOpen(false);
-        return true;
-      }
-      if (isNamesOfAllahOpen) {
-        setIsNamesOfAllahOpen(false);
-        return true;
-      }
-      if (isMiraclesOpen) {
-        setIsMiraclesOpen(false);
-        return true;
-      }
-      if (isProphetsOpen) {
-        setIsProphetsOpen(false);
-        return true;
-      }
-      if (isAdhkarOpen) {
-        setIsAdhkarOpen(false);
-        return true;
-      }
-      if (isTasbihOpen) {
-        setIsTasbihOpen(false);
-        return true;
-      }
-      if (isQuranPlatformOpen) {
-        setIsQuranPlatformOpen(false);
-        return true;
-      }
-      if (isSidebarOpen) {
-        setIsSidebarOpen(false);
-        return true;
-      }
-
-      // No modal open (Home screen) -> return false so AppStatePreservation calls CapacitorApp.minimizeApp()!
-      return false;
+      return handleHardwareBackRef.current();
     });
 
     return () => {
+      window.removeEventListener('show_toast', handleShowToastEvent);
       cleanupListeners();
       cleanupBack();
     };
-  }, [
-    isLocationModalOpen,
-    isInstallModalOpen,
-    isApkUpdateBannerOpen,
-    isFeedbackOpen,
-    isAboutOpen,
-    isDhikrReminderOpen,
-    isAdhanSettingsOpen,
-    isSettingsOpen,
-    isHistoryOpen,
-    isBookmarksOpen,
-    isAgriCalendarOpen,
-    isHijriOpen,
-    isZakatOpen,
-    isQiblaOpen,
-    isNamesOfAllahOpen,
-    isMiraclesOpen,
-    isProphetsOpen,
-    isAdhkarOpen,
-    isTasbihOpen,
-    isQuranPlatformOpen,
-    isSidebarOpen,
-    messages,
-    currentSessionId,
-  ]);
+  }, [showToast]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -961,7 +860,8 @@ const App: React.FC = () => {
   // Supabase Auth and Sync
   useEffect(() => {
     const initLoad = async (uid: string, isLogged: boolean, user?: any) => {
-      const loadedSettings = await SyncService.loadSettings(uid, settings);
+      const currentSettings = settingsRef.current;
+      const loadedSettings = await SyncService.loadSettings(uid, currentSettings);
 
       // Get saved local location fallback if present
       let savedLocObj = undefined;
@@ -971,10 +871,10 @@ const App: React.FC = () => {
       } catch (e) {}
 
       let finalSettings = {
-        ...settings,
+        ...currentSettings,
         isLoggedIn: isLogged,
         uid: isLogged ? uid : undefined,
-        location: settings.location || savedLocObj,
+        location: currentSettings.location || savedLocObj,
       };
 
       if (loadedSettings) {
@@ -983,7 +883,7 @@ const App: React.FC = () => {
         const effectiveApiKey =
           loadedSettings.apiKey && loadedSettings.apiKey.trim().length > 0
             ? loadedSettings.apiKey
-            : finalSettings.apiKey || settings.apiKey || "";
+            : finalSettings.apiKey || currentSettings.apiKey || "";
 
         finalSettings = {
           ...finalSettings,
@@ -1010,7 +910,7 @@ const App: React.FC = () => {
         finalSettings = {
           ...finalSettings,
           username:
-            user?.user_metadata?.full_name || settings.username || "مستخدم",
+            user?.user_metadata?.full_name || currentSettings.username || "مستخدم",
           email: user?.email || "",
           photoURL: user?.user_metadata?.avatar_url || "",
           model: "gemini-3.6-flash", // Default for Google account (the latest 3.6 generation)
@@ -1026,7 +926,7 @@ const App: React.FC = () => {
         // Option 1: Store guest user in Supabase immediately so administrators can track temporary visitors
         finalSettings = {
           ...finalSettings,
-          username: settings.username || "زائر مؤقت",
+          username: currentSettings.username || "زائر مؤقت",
           email: "guest@anis.local",
           model: "gemini-3.5-flash", // Default for visitors (fast, stable, seamless)
           lastUpdated: new Date().toISOString(),
@@ -1041,7 +941,7 @@ const App: React.FC = () => {
 
       const loadedSessions = await SyncService.loadSessions(uid, finalSettings);
       if (loadedSessions !== null) {
-        setSessions(loadedSessions);
+        setSessions(sortSessionsNewestFirst(loadedSessions));
       }
     };
 
@@ -1067,7 +967,7 @@ const App: React.FC = () => {
               console.error("Error loading guest sessions for migration:", e);
             }
 
-            let localSettings: UserSettings = settings;
+            let localSettings: UserSettings = settingsRef.current;
             try {
               const savedSettings = localStorage.getItem("anis_settings");
               if (savedSettings) localSettings = JSON.parse(savedSettings);
@@ -1221,41 +1121,46 @@ const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [state]);
 
-  // Save history to localStorage and Supabase
-  useEffect(() => {
-    localStorage.setItem("anis_history", JSON.stringify(sessions));
+  const isFirstSessionsWriteRef = useRef(true);
+  const isFirstSettingsWriteRef = useRef(true);
+  const isFirstMessagesWriteRef = useRef(true);
 
-    // Also sync to Supabase if logged in
-    if (supabaseUser && isOnline) {
-      // We handle individual session saves in saveCurrentSessionToHistory
+  // Save history to localStorage (skip initial mount write)
+  useEffect(() => {
+    if (isFirstSessionsWriteRef.current) {
+      isFirstSessionsWriteRef.current = false;
+      return;
     }
-  }, [sessions, supabaseUser, isOnline]);
+    try {
+      localStorage.setItem("anis_history", JSON.stringify(sessions));
+    } catch (e) {}
+  }, [sessions]);
 
-  // Save settings to localStorage and Backend
+  // Save settings to localStorage and Backend (skip redundant initial mount write)
   useEffect(() => {
+    if (isFirstSettingsWriteRef.current) {
+      isFirstSettingsWriteRef.current = false;
+      return;
+    }
     chatSessionRef.current = null;
-    localStorage.setItem("anis_settings", JSON.stringify(settings));
-    if (settings.reciter) {
-      try {
+    try {
+      localStorage.setItem("anis_settings", JSON.stringify(settings));
+      if (settings.reciter) {
         localStorage.setItem("quran_reciter", settings.reciter);
-      } catch (e) {}
-    }
-    if (settings.adhanSettings) {
-      try {
+      }
+      if (settings.adhanSettings) {
         localStorage.setItem(
           "anis_adhan_settings",
           JSON.stringify(settings.adhanSettings)
         );
-      } catch (e) {}
-    }
-    if (settings.location) {
-      try {
+      }
+      if (settings.location) {
         localStorage.setItem(
           "anis_saved_location",
           JSON.stringify(settings.location)
         );
-      } catch (e) {}
-    }
+      }
+    } catch (e) {}
 
     // Also save to Backend
     if (isOnline && userIdRef.current) {
@@ -1279,9 +1184,9 @@ const App: React.FC = () => {
           });
       }
     }
-  }, [settings, supabaseUser, isOnline]);
+  }, [settings, isOnline]);
 
-  // Track PWA Installation and User Registration
+  // Track PWA Installation and User Registration (deferred past initial render)
   useEffect(() => {
     const trackUser = async () => {
       if (!userIdRef.current) return;
@@ -1300,23 +1205,22 @@ const App: React.FC = () => {
         platform: (navigator as any).platform || "unknown",
       };
 
-      // Register/Update user in backend
       try {
         await SyncService.registerUser(
           userIdRef.current,
           userMetadata,
-          settings
+          settingsRef.current
         );
       } catch (e) {
         console.error("Error registering user:", e);
       }
     };
 
+    let timerId: any = null;
     if (isOnline) {
-      trackUser();
+      timerId = setTimeout(trackUser, 2500);
     }
 
-    // Listen for the actual install event
     const handleAppInstalled = () => {
       if (userIdRef.current) {
         SyncService.updateUserInstallStatus(userIdRef.current, true).catch(
@@ -1330,25 +1234,34 @@ const App: React.FC = () => {
     };
 
     window.addEventListener("appinstalled", handleAppInstalled);
-    return () => window.removeEventListener("appinstalled", handleAppInstalled);
-  }, [isOnline]);
+    return () => {
+      if (timerId) clearTimeout(timerId);
+      window.removeEventListener("appinstalled", handleAppInstalled);
+    };
+  }, [isOnline, showToast]);
 
   useEffect(() => {
-    localStorage.setItem("anis_active_chat", JSON.stringify(messages));
-    if (currentSessionId) {
-      localStorage.setItem("anis_active_session_id", currentSessionId);
-    } else {
-      localStorage.removeItem("anis_active_session_id");
+    if (isFirstMessagesWriteRef.current) {
+      isFirstMessagesWriteRef.current = false;
+      prevMessagesLengthRef.current = messages.length;
+      return;
     }
+    try {
+      localStorage.setItem("anis_active_chat", JSON.stringify(messages));
+      if (currentSessionId) {
+        localStorage.setItem("anis_active_session_id", currentSessionId);
+      } else {
+        localStorage.removeItem("anis_active_session_id");
+      }
+    } catch (e) {}
 
     if (messages.length > prevMessagesLengthRef.current) {
       const lastMsg = messages[messages.length - 1];
       if (lastMsg?.type === "ai") {
-        // AI result just finished - smoothly scroll to the TOP of the new AI response card
         setTimeout(() => {
           const lastAiEl = document.getElementById(`msg-${lastMsg.id}`);
           if (lastAiEl) {
-            const yOffset = -80; // Account for top sticky navigation header
+            const yOffset = -80;
             const y =
               lastAiEl.getBoundingClientRect().top +
               window.pageYOffset +
@@ -1359,12 +1272,11 @@ const App: React.FC = () => {
           }
         }, 150);
       } else {
-        // User just sent a message - scroll down to show the input & loading state
         messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
       }
     }
     prevMessagesLengthRef.current = messages.length;
-  }, [messages, state, currentSessionId]);
+  }, [messages, currentSessionId]);
 
   const saveCurrentSessionToHistory = (msgs: ChatMessage[]) => {
     if (msgs.length === 0) return;
@@ -1389,7 +1301,10 @@ const App: React.FC = () => {
           updatedAt: now
         };
         setSessions((prev) =>
-          prev.map((s) => (s.id === currentSessionId ? sessionToSave : s))
+          sortSessionsNewestFirst([
+            sessionToSave,
+            ...prev.filter((s) => s.id !== currentSessionId),
+          ])
         );
       } else {
         // Fallback if session not found in state
@@ -1403,7 +1318,12 @@ const App: React.FC = () => {
           preview: sessionPreview,
           messages: msgs,
         };
-        setSessions((prev) => [sessionToSave, ...prev]);
+        setSessions((prev) =>
+          sortSessionsNewestFirst([
+            sessionToSave,
+            ...prev.filter((s) => s.id !== newId),
+          ])
+        );
       }
     } else {
       const newId = generateId();
@@ -1419,13 +1339,13 @@ const App: React.FC = () => {
         messages: msgs,
       };
 
-      setSessions((prev) => [sessionToSave, ...prev]);
+      setSessions((prev) => sortSessionsNewestFirst([sessionToSave, ...prev]));
     }
 
     // Save to Local Database & Cloud Supabase
     if (userIdRef.current && sessionToSave!) {
       setIsSyncing(true);
-      SyncService.saveSession(userIdRef.current, sessionToSave, settings)
+      SyncService.saveSession(userIdRef.current, sessionToSave, settingsRef.current)
         .then(() => {
           setLastSynced(Date.now());
           setTimeout(() => setIsSyncing(false), 800);
@@ -1437,18 +1357,14 @@ const App: React.FC = () => {
     }
   };
 
-  const startNewChat = () => {
+  const startNewChat = useCallback(() => {
     setMessages([]);
     setState(AppState.IDLE);
     setCurrentSessionId(null);
     chatSessionRef.current = null;
     localStorage.removeItem("anis_active_chat");
     localStorage.removeItem("anis_active_session_id");
-  };
-
-  const handleImportHistory = (newHistory: ChatSession[]) => {
-    setSessions(newHistory);
-  };
+  }, []);
 
   const handleToggleBookmark = (verse: Verse) => {
     if (!verse.surahNumber || !verse.ayahNumber) {
@@ -1629,45 +1545,28 @@ const App: React.FC = () => {
 
   const isChatStarted = messages.length > 0;
 
-  const getTimeBasedGreeting = () => {
-    const hour = new Date().getHours();
-    if (hour < 12) return "طاب صباحك بكل خير";
-    if (hour < 17) return "طاب مساؤك بالمسرات";
-    return "ليلة هادئة ومطمئنة";
-  };
-
-  const handleSilentRefresh = async () => {
-    setIsSyncing(true);
-    try {
-      if (userIdRef.current && isOnline) {
-        const loadedSettings = await SyncService.loadSettings(
-          userIdRef.current,
-          settings
-        );
-        if (loadedSettings) {
-          setSettings((prev) => ({ ...prev, ...loadedSettings }));
-        }
-        const loadedSessions = await SyncService.loadSessions(
-          userIdRef.current,
-          settings
-        );
-        if (loadedSessions) {
-          setSessions(loadedSessions);
-        }
-      }
-      if ("serviceWorker" in navigator) {
-        const reg = await navigator.serviceWorker.getRegistration();
-        if (reg) {
-          await reg.update().catch(() => {});
-        }
-      }
-      setLastSynced(Date.now());
-    } catch (e) {
-      console.warn("Silent refresh error:", e);
-    } finally {
-      setIsSyncing(false);
-    }
-  };
+  const openSidebar = useCallback(() => setIsSidebarOpen(true), []);
+  const closeSidebar = useCallback(() => setIsSidebarOpen(false), []);
+  const openSettingsModal = useCallback(() => setIsSettingsOpen(true), []);
+  const openHistoryModal = useCallback(() => setIsHistoryOpen(true), []);
+  const openTasbihModal = useCallback(() => setIsTasbihOpen(true), []);
+  const openDhikrReminderModal = useCallback(() => setIsDhikrReminderOpen(true), []);
+  const openBookmarksModal = useCallback(() => setIsBookmarksOpen(true), []);
+  const openAdhkarModal = useCallback(() => setIsAdhkarOpen(true), []);
+  const openNamesOfAllahModal = useCallback(() => setIsNamesOfAllahOpen(true), []);
+  const openQiblaModal = useCallback(() => setIsQiblaOpen(true), []);
+  const openLocationModal = useCallback(() => setIsLocationModalOpen(true), []);
+  const openZakatModal = useCallback(() => setIsZakatOpen(true), []);
+  const openHijriModal = useCallback(() => setIsHijriOpen(true), []);
+  const openAgriCalendarModal = useCallback(() => setIsAgriCalendarOpen(true), []);
+  const openMiraclesModal = useCallback(() => setIsMiraclesOpen(true), []);
+  const openProphetsModal = useCallback(() => setIsProphetsOpen(true), []);
+  const openAboutModal = useCallback(() => setIsAboutOpen(true), []);
+  const openFeedbackModal = useCallback(() => setIsFeedbackOpen(true), []);
+  const openInstallModal = useCallback(() => setIsInstallModalOpen(true), []);
+  const openOwnerAdminModal = useCallback(() => setIsOwnerModalOpen(true), []);
+  const openAdhanSettingsModal = useCallback(() => setIsAdhanSettingsOpen(true), []);
+  const openQuranIndex = useCallback(() => openQuran(undefined, undefined, "index"), [openQuran]);
 
   return (
     <div className="app-wrapper royal-gradient w-full max-w-[480px] mx-auto shadow-2xl relative selection:bg-[var(--color-gold)] selection:text-white">
@@ -1846,7 +1745,7 @@ const App: React.FC = () => {
               </AnimatePresence>
 
               <button
-                onClick={() => setIsSettingsOpen(true)}
+                onClick={openSettingsModal}
                 className="group flex items-center gap-3 pl-2 pr-1 py-1 bg-white/10 hover:bg-white/20 border border-white/10 rounded-full transition-all shadow-sm hover:shadow-md"
               >
                 <span className="text-sm font-bold text-white group-hover:text-[var(--color-gold-light)] transition-colors hidden sm:block pr-2">
@@ -1858,7 +1757,7 @@ const App: React.FC = () => {
               </button>
 
               <button
-                onClick={() => setIsSidebarOpen(true)}
+                onClick={openSidebar}
                 className="p-2.5 bg-white/10 hover:bg-white/20 text-white rounded-2xl transition-all shadow-sm border border-white/10 flex items-center justify-center"
                 aria-label="القائمة"
               >
@@ -1868,16 +1767,16 @@ const App: React.FC = () => {
           </motion.div>
         ) : (
           <Header
-            onOpenSidebar={() => setIsSidebarOpen(true)}
-            onOpenSettings={() => setIsSettingsOpen(true)}
+            onOpenSidebar={openSidebar}
+            onOpenSettings={openSettingsModal}
             username={settings.username}
             isSyncing={isSyncing}
             lastSynced={lastSynced}
-            onOpenQuran={() => openQuran(undefined, undefined, "index")}
-            onOpenAdhkar={() => setIsAdhkarOpen(true)}
-            onOpenPrayerTimes={() => setIsAdhanSettingsOpen(true)}
-            onOpenProphets={() => setIsProphetsOpen(true)}
-            onOpenInstallModal={() => setIsInstallModalOpen(true)}
+            onOpenQuran={openQuranIndex}
+            onOpenAdhkar={openAdhkarModal}
+            onOpenPrayerTimes={openAdhanSettingsModal}
+            onOpenProphets={openProphetsModal}
+            onOpenInstallModal={openInstallModal}
           />
         )}
 
@@ -1991,9 +1890,7 @@ const App: React.FC = () => {
                       {/* Noble Quran Direct Access 3D Jewel Button */}
                       <div className="flex justify-center mb-3.5 w-full max-w-sm lg:max-w-md px-1">
                         <button
-                          onClick={() =>
-                            openQuran(undefined, undefined, "index")
-                          }
+                          onClick={openQuranIndex}
                           className="group relative overflow-hidden inline-flex items-center justify-between gap-2 sm:gap-3.5 px-3.5 sm:px-6 py-2.5 sm:py-3 rounded-2xl text-white font-bold transition-all duration-300 transform hover:-translate-y-1 active:translate-y-0.5 cursor-pointer select-none w-full"
                           style={{
                             background:
@@ -2140,10 +2037,8 @@ const App: React.FC = () => {
                     <PrayerTimesWidget
                       settings={settings}
                       onUpdateSettings={setSettings}
-                      onOpenAdhanSettings={() => setIsAdhanSettingsOpen(true)}
-                      onOpenLocationSettings={() =>
-                        setIsLocationModalOpen(true)
-                      }
+                      onOpenAdhanSettings={openAdhanSettingsModal}
+                      onOpenLocationSettings={openLocationModal}
                     />
                   </div>
 
@@ -2372,27 +2267,27 @@ const App: React.FC = () => {
 
       <Sidebar
         isOpen={isSidebarOpen}
-        onClose={() => setIsSidebarOpen(false)}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onOpenHistory={() => setIsHistoryOpen(true)}
+        onClose={closeSidebar}
+        onOpenSettings={openSettingsModal}
+        onOpenHistory={openHistoryModal}
         onNewChat={startNewChat}
-        onOpenTasbih={() => setIsTasbihOpen(true)}
-        onOpenDhikrReminder={() => setIsDhikrReminderOpen(true)}
-        onOpenQuranPlatform={() => openQuran(undefined, undefined, "index")}
-        onOpenBookmarks={() => setIsBookmarksOpen(true)}
-        onOpenAdhkar={() => setIsAdhkarOpen(true)}
-        onOpenNamesOfAllah={() => setIsNamesOfAllahOpen(true)}
-        onOpenQibla={() => setIsQiblaOpen(true)}
-        onOpenLocation={() => setIsLocationModalOpen(true)}
-        onOpenZakat={() => setIsZakatOpen(true)}
-        onOpenHijri={() => setIsHijriOpen(true)}
-        onOpenAgriCalendar={() => setIsAgriCalendarOpen(true)}
-        onOpenMiracles={() => setIsMiraclesOpen(true)}
-        onOpenProphets={() => setIsProphetsOpen(true)}
-        onOpenAbout={() => setIsAboutOpen(true)}
-        onOpenFeedback={() => setIsFeedbackOpen(true)}
-        onOpenInstall={() => setIsInstallModalOpen(true)}
-        onOpenOwnerAdmin={() => setIsOwnerModalOpen(true)}
+        onOpenTasbih={openTasbihModal}
+        onOpenDhikrReminder={openDhikrReminderModal}
+        onOpenQuranPlatform={openQuranIndex}
+        onOpenBookmarks={openBookmarksModal}
+        onOpenAdhkar={openAdhkarModal}
+        onOpenNamesOfAllah={openNamesOfAllahModal}
+        onOpenQibla={openQiblaModal}
+        onOpenLocation={openLocationModal}
+        onOpenZakat={openZakatModal}
+        onOpenHijri={openHijriModal}
+        onOpenAgriCalendar={openAgriCalendarModal}
+        onOpenMiracles={openMiraclesModal}
+        onOpenProphets={openProphetsModal}
+        onOpenAbout={openAboutModal}
+        onOpenFeedback={openFeedbackModal}
+        onOpenInstall={openInstallModal}
+        onOpenOwnerAdmin={openOwnerAdminModal}
         currentUserEmail={settings.email || supabaseUser?.email}
         userInfo={settings}
         onShowToast={showToast}

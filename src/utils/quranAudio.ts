@@ -47,6 +47,7 @@ export interface QuranReciter {
   name: string;
   sub: string;
   desc?: string;
+  partialSurahs?: number[];
 }
 
 export const QURAN_RECITERS: QuranReciter[] = [
@@ -70,7 +71,10 @@ export const QURAN_RECITERS: QuranReciter[] = [
   { id: 'ar.saadghamidi', name: 'سعد الغامدي', sub: 'مرتل', desc: 'تلاوة صافية وهادئة' },
   { id: 'ar.ayyoub', name: 'محمد أيوب', sub: 'الحرم النبوي', desc: 'تلاوة حجازية ندية وخاشعة' },
   { id: 'ar.mustafaismail', name: 'مصطفى إسماعيل', sub: 'مجود', desc: 'عبقري التلاوة والأنغام القرآنية' },
-  { id: 'ar.husarymuallim', name: 'محمود خليل الحصري (المعلم)', sub: 'المعلم', desc: 'تلاوة تعليمية متأنية' }
+  { id: 'ar.husarymuallim', name: 'محمود خليل الحصري (المعلم)', sub: 'المعلم', desc: 'تلاوة تعليمية متأنية' },
+  { id: 'ar.mohammedsaadibrahim', name: 'محمد سعد إبراهيم', sub: 'مرتل', desc: 'تلاوة مرتلة خاشعة — المصحف الكامل' },
+  { id: 'ar.islamsobhi', name: 'إسلام صبحي', sub: 'تلاوات خاشعة (109 سور)', desc: 'صوت ندي وتلاوات مؤثرة — 109 سور متوفرة', partialSurahs: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 38, 41, 42, 43, 44, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114] },
+  { id: 'ar.muhammadsaadatallah', name: 'محمد سعد عطا الله', sub: 'تلاوات مختارة (7 سور)', desc: 'تلاوات هادئة وخاشعة (محمد مسعد عطالله) — السور المتوفرة: يوسف، مريم، طه، القصص، الرحمن، الملك، القيامة', partialSurahs: [12, 19, 20, 28, 55, 67, 75] }
 ];
 
 export function normalizeReciterId(reciterId?: string): string {
@@ -90,7 +94,35 @@ export function normalizeReciterId(reciterId?: string): string {
   if (r === 'basfar' || r === 'ar.basfar') return 'ar.abdullahbasfar';
   if (r === 'shaatree' || r === 'ar.shatri') return 'ar.shaatree';
   if (r === 'hudhaify' || r === 'ar.hudhaifi') return 'ar.hudhaify';
+  if (r === 'ar.mohammedsaad' || r === 'mohammedsaad' || r === 'mohammedsaadibrahim' || r === 'ar.muhammadsaad' || r === 'سعد إبراهيم' || r === 'محمد سعد إبراهيم') return 'ar.mohammedsaadibrahim';
+  if (r === 'islamsobhi' || r === 'ar.islamsobhi' || r === 'islam' || r === 'sobhi' || r === 'إسلام صبحي') return 'ar.islamsobhi';
+  if (
+    r === 'muhammadsaadatallah' ||
+    r === 'ar.muhammadsaadatallah' ||
+    r === 'mohammadmosadatallah' ||
+    r === 'ar.mohammadmosadatallah' ||
+    r === 'saadatallah' ||
+    r === 'atallah' ||
+    r === 'محمد سعد عطا الله' ||
+    r === 'محمد سعد عطالله' ||
+    r === 'محمد مسعد عطالله' ||
+    r === 'محمد مسعد عطا الله' ||
+    r === 'عطا الله'
+  ) return 'ar.muhammadsaadatallah';
   return r;
+}
+
+export function getReciterAvailableSurahs(reciterId?: string): number[] | null {
+  const norm = normalizeReciterId(reciterId);
+  const found = QURAN_RECITERS.find(r => normalizeReciterId(r.id) === norm);
+  return found?.partialSurahs || null;
+}
+
+export function isSurahAvailableForReciter(reciterId?: string, surahNum?: number): boolean {
+  if (!surahNum) return true;
+  const list = getReciterAvailableSurahs(reciterId);
+  if (!list) return true;
+  return list.includes(surahNum);
 }
 
 export function getReciterName(reciterId?: string): string {
@@ -99,161 +131,87 @@ export function getReciterName(reciterId?: string): string {
   return found?.name || 'فارس عباد';
 }
 
-export const RECITER_BITRATES: Record<string, string> = {
-  'ar.alafasy': '128',
-  'ar.abdulbasitmurattal': '192',
-  'ar.abdulsamad': '192',
-  'ar.minshawi': '128',
-  'ar.minshawimujawwad': '64',
-  'ar.husary': '128',
-  'ar.husarymujawwad': '128',
-  'ar.mahermuaiqly': '128',
-  'ar.maheralmuaiqly': '128',
-  'ar.abdurrahmaansudais': '192',
-  'ar.as-sudais': '192',
-  'ar.saoodshuraym': '64',
-  'ar.shuraym': '64',
-  'ar.ahmedajamy': '128',
-  'ar.hanirifai': '192',
-  'ar.hudhaify': '128',
-  'ar.shaatree': '128',
-  'ar.abdullahbasfar': '192',
-  'ar.ayyoub': '128',
-  'ar.muhammadayyoub': '128'
-};
-
-export const EVERYAYAH_MAP: Record<string, string> = {
-  'ar.alafasy': 'Alafasy_128kbps',
-  'ar.abdulbasitmurattal': 'Abdul_Basit_Murattal_192kbps',
-  'ar.abdulsamad': 'Abdul_Basit_Murattal_192kbps',
-  'ar.abdulbasitmujawwad': 'Abdul_Basit_Mujawwad_128kbps',
-  'ar.minshawi': 'Minshawy_Murattal_128kbps',
-  'ar.minshawimujawwad': 'Minshawy_Mujawwad_192kbps',
-  'ar.husary': 'Husary_128kbps',
-  'ar.husarymujawwad': 'Husary_128kbps_Mujawwad',
-  'ar.husarymuallim': 'Husary_Muallim_128kbps',
-  'ar.mahermuaiqly': 'Maher_AlMuaiqly_64kbps',
-  'ar.maheralmuaiqly': 'Maher_AlMuaiqly_64kbps',
-  'ar.yasseraddussary': 'Yasser_Ad-Dussary_128kbps',
-  'ar.yasseraldosari': 'Yasser_Ad-Dussary_128kbps',
-  'ar.faresabbad': 'Fares_Abbad_64kbps',
-  'ar.fares': 'Fares_Abbad_64kbps',
-  'ar.abdurrahmaansudais': 'Abdurrahmaan_As-Sudais_192kbps',
-  'ar.as-sudais': 'Abdurrahmaan_As-Sudais_192kbps',
-  'ar.saoodshuraym': 'Saood_ash-Shuraym_64kbps',
-  'ar.shuraym': 'Saood_ash-Shuraym_64kbps',
-  'ar.ahmedajamy': 'Ahmed_ibn_Ali_al-Ajamy_64kbps_QuranExplorer.Com',
-  'ar.hanirifai': 'Hani_Rifai_192kbps',
-  'ar.hudhaify': 'Hudhaify_64kbps',
-  'ar.shaatree': 'Abu_Bakr_Ash-Shaatree_128kbps',
-  'ar.abdullahbasfar': 'Abdullah_Basfar_192kbps',
-  'ar.saadghamidi': 'Ghamadi_40kbps',
-  'ar.alghamdi': 'Ghamadi_40kbps',
-  'ar.ayyoub': 'Muhammad_Ayyoub_128kbps',
-  'ar.muhammadayyoub': 'Muhammad_Ayyoub_128kbps',
-  'ar.mustafaismail': 'Mustafa_Ismail_48kbps'
-};
-
-/**
- * Get direct, verified Quran Audio URL for a given reciter and verse.
- * Prioritizes EveryAyah when surah and ayah are present for 100% reliable, direct CDN playback.
- */
-export function getQuranAudioUrl(
-  reciterId: string, 
-  globalAyahNumber?: number, 
-  surahNumber?: number, 
-  ayahNumberInSurah?: number
-): string {
-  const normReciter = normalizeReciterId(reciterId);
-
-  let sNum = surahNumber;
-  let aNum = ayahNumberInSurah;
-  let gNum = globalAyahNumber;
-
-  // Accurately compute coordinates
-  if (sNum && aNum && sNum >= 1 && sNum <= 114) {
-    gNum = getGlobalAyahFromLocation(sNum, aNum);
-  } else if (gNum && gNum >= 1) {
-    const loc = getAyahLocationFromGlobal(gNum);
-    sNum = loc.surah;
-    aNum = loc.ayahInSurah;
-  }
-
-  // 1. Primary: EveryAyah by surah and ayah (100% reliable for all 21 reciters, exact match, high speed)
-  if (sNum && aNum && EVERYAYAH_MAP[normReciter]) {
-    const folder = EVERYAYAH_MAP[normReciter];
-    const sStr = String(sNum).padStart(3, '0');
-    const aStr = String(aNum).padStart(3, '0');
-    return `https://everyayah.com/data/${folder}/${sStr}${aStr}.mp3`;
-  }
-
-  // 2. Secondary: cdn.islamic.network if confirmed bitrate and global ayah
-  if (gNum && RECITER_BITRATES[normReciter]) {
-    const bitrate = RECITER_BITRATES[normReciter];
-    return `https://cdn.islamic.network/quran/audio/${bitrate}/${normReciter}/${gNum}.mp3`;
-  }
-
-  // 3. Resilient fallback to EveryAyah Alafasy
-  const sStr = String(sNum || 1).padStart(3, '0');
-  const aStr = String(aNum || 1).padStart(3, '0');
-  return `https://everyayah.com/data/Alafasy_128kbps/${sStr}${aStr}.mp3`;
-}
-
-/**
- * Get resilient secondary/fallback audio URL if the primary fails to load
- */
-export function getQuranAudioFallbackUrl(
-  reciterId: string, 
-  globalAyahNumber?: number, 
-  surahNumber?: number, 
-  ayahNumberInSurah?: number
-): string {
-  const normReciter = normalizeReciterId(reciterId);
-
-  let sNum = surahNumber;
-  let aNum = ayahNumberInSurah;
-  let gNum = globalAyahNumber;
-
-  if (sNum && aNum && sNum >= 1 && sNum <= 114) {
-    gNum = getGlobalAyahFromLocation(sNum, aNum);
-  } else if (gNum && gNum >= 1) {
-    const loc = getAyahLocationFromGlobal(gNum);
-    sNum = loc.surah;
-    aNum = loc.ayahInSurah;
-  }
-
-  // 1. If CDN is available for this reciter, try CDN as fallback
-  if (gNum && RECITER_BITRATES[normReciter]) {
-    const bitrate = RECITER_BITRATES[normReciter];
-    return `https://cdn.islamic.network/quran/audio/${bitrate}/${normReciter}/${gNum}.mp3`;
-  }
-
-  // 2. If surah and ayah are known, fallback to Alafasy on EveryAyah
-  if (sNum && aNum) {
-    const sStr = String(sNum).padStart(3, '0');
-    const aStr = String(aNum).padStart(3, '0');
-    return `https://everyayah.com/data/Alafasy_128kbps/${sStr}${aStr}.mp3`;
-  }
-
-  // 3. Fallback to Alafasy on CDN
-  if (gNum) {
-    return `https://cdn.islamic.network/quran/audio/128/ar.alafasy/${gNum}.mp3`;
-  }
-
-  return 'https://everyayah.com/data/Alafasy_128kbps/001001.mp3';
-}
-
 export const MP3QURAN_SERVERS: Record<string, string> = {
+  'ar.alafasy': 'https://cdn.mp3quran.net/audio/mishary-alafasy/r1',
+  'ar.abdulbasitmurattal': 'https://cdn.mp3quran.net/audio/abdulbasit-abdulsamad/r3',
+  'ar.abdulsamad': 'https://cdn.mp3quran.net/audio/abdulbasit-abdulsamad/r3',
+  'ar.abdulbasitmujawwad': 'https://cdn.mp3quran.net/audio/abdulbasit-abdulsamad/r1',
+  'ar.minshawi': 'https://cdn.mp3quran.net/audio/muhammad-minshawi/r1',
+  'ar.minshawimujawwad': 'https://cdn.mp3quran.net/audio/muhammad-minshawi/r2',
+  'ar.husary': 'https://cdn.mp3quran.net/audio/mahmoud-husary/r1',
+  'ar.husarymujawwad': 'https://cdn.mp3quran.net/audio/mahmoud-husary/r2',
+  'ar.husarymuallim': 'https://download.quranicaudio.com/qdc/khalil_al_husary/muallim',
+  'ar.mahermuaiqly': 'https://cdn.mp3quran.net/audio/maher-muaiqly/r3',
+  'ar.maheralmuaiqly': 'https://cdn.mp3quran.net/audio/maher-muaiqly/r3',
+  'ar.yasseraddussary': 'https://cdn.mp3quran.net/audio/yasser-dosari/r1',
+  'ar.yasseraldosari': 'https://cdn.mp3quran.net/audio/yasser-dosari/r1',
+  'ar.faresabbad': 'https://cdn.mp3quran.net/audio/fares-abbad/r1',
+  'ar.fares': 'https://cdn.mp3quran.net/audio/fares-abbad/r1',
+  'ar.abdurrahmaansudais': 'https://cdn.mp3quran.net/audio/abdulrahman-sudais/r1',
+  'ar.as-sudais': 'https://cdn.mp3quran.net/audio/abdulrahman-sudais/r1',
+  'ar.saoodshuraym': 'https://cdn.mp3quran.net/audio/saud-shuraim/r1',
+  'ar.shuraym': 'https://cdn.mp3quran.net/audio/saud-shuraim/r1',
+  'ar.ahmedajamy': 'https://cdn.mp3quran.net/audio/ahmad-ajmi/r1',
+  'ar.hanirifai': 'https://cdn.mp3quran.net/audio/hani-rifai/r1',
+  'ar.hudhaify': 'https://cdn.mp3quran.net/audio/ali-hudhaifi/r1',
+  'ar.shaatree': 'https://cdn.mp3quran.net/audio/abubakr-shatri/r1',
+  'ar.abdullahbasfar': 'https://cdn.mp3quran.net/audio/abdullah-basfar/r1',
+  'ar.saadghamidi': 'https://cdn.mp3quran.net/audio/saad-ghamdi/r1',
+  'ar.alghamdi': 'https://cdn.mp3quran.net/audio/saad-ghamdi/r1',
+  'ar.ayyoub': 'https://cdn.mp3quran.net/audio/muhammad-ayyub/r1',
+  'ar.muhammadayyoub': 'https://cdn.mp3quran.net/audio/muhammad-ayyub/r1',
+  'ar.mustafaismail': 'https://cdn.mp3quran.net/audio/mustafa-ismail/r2',
+  'ar.mohammedsaadibrahim': 'https://archive.org/download/mohammed-saad-ibrahim',
+  'ar.islamsobhi': 'https://cdn.mp3quran.net/audio/islam-sobhi/r1',
+  'ar.muhammadsaadatallah': 'https://archive.org/download/mohammad-mosad-atallah'
+};
+
+// Reciters whose files use unpadded integer filenames (e.g., 1.mp3 instead of 001.mp3)
+const UNPADDED_SURAH_FILENAME_RECITERS = new Set<string>(['ar.husarymuallim']);
+
+export const MP3QURAN_TIMING_READ_IDS: Record<string, number> = {
+  'ar.alafasy': 123,
+  'ar.minshawi': 112,
+  'ar.abdulbasitmurattal': 53,
+  'ar.abdulbasitmujawwad': 51,
+  'ar.husary': 118,
+  'ar.husarymujawwad': 119,
+  'ar.mahermuaiqly': 133,
+  'ar.yasseraddussary': 92,
+  'ar.abdurrahmaansudais': 54,
+  'ar.faresabbad': 81,
+  'ar.saoodshuraym': 31,
+  'ar.ahmedajamy': 5,
+  'ar.hanirifai': 89,
+  'ar.hudhaify': 74,
+  'ar.shaatree': 4,
+  'ar.abdullahbasfar': 60,
+  'ar.saadghamidi': 30,
+  'ar.ayyoub': 109,
+  'ar.mustafaismail': 288
+};
+
+export const QURAN_COM_TIMING_IDS: Record<string, number> = {
+  'ar.minshawimujawwad': 8,
+  'ar.husarymuallim': 12,
+  'ar.alafasy': 7,
+  'ar.minshawi': 9,
+  'ar.abdulbasitmurattal': 2,
+  'ar.abdulbasitmujawwad': 1,
+  'ar.husary': 6,
+  'ar.abdurrahmaansudais': 3,
+  'ar.saoodshuraym': 10,
+  'ar.shaatree': 4,
+  'ar.hanirifai': 5,
+  'ar.yasseraddussary': 97
+};
+
+export const MP3QURAN_FALLBACK_SERVERS: Record<string, string> = {
   'ar.alafasy': 'https://server8.mp3quran.net/afs',
-  'ar.abdulbasitmurattal': 'https://server11.mp3quran.net/abdulsamad',
-  'ar.abdulsamad': 'https://server11.mp3quran.net/abdulsamad',
-  'ar.abdulbasitmujawwad': 'https://server12.mp3quran.net/bsat',
+  'ar.abdulbasitmurattal': 'https://server7.mp3quran.net/basit',
+  'ar.abdulsamad': 'https://server7.mp3quran.net/basit',
   'ar.minshawi': 'https://server10.mp3quran.net/minsh',
-  'ar.minshawimujawwad': 'https://server10.mp3quran.net/minsh_mjw',
   'ar.husary': 'https://server13.mp3quran.net/husr',
-  'ar.husarymujawwad': 'https://server13.mp3quran.net/husr_mjw',
-  'ar.mahermuaiqly': 'https://server12.mp3quran.net/maher',
-  'ar.maheralmuaiqly': 'https://server12.mp3quran.net/maher',
   'ar.yasseraddussary': 'https://server11.mp3quran.net/yasser',
   'ar.yasseraldosari': 'https://server11.mp3quran.net/yasser',
   'ar.faresabbad': 'https://server6.mp3quran.net/frs_a',
@@ -264,26 +222,50 @@ export const MP3QURAN_SERVERS: Record<string, string> = {
   'ar.shuraym': 'https://server7.mp3quran.net/shur',
   'ar.ahmedajamy': 'https://server10.mp3quran.net/ajm',
   'ar.hanirifai': 'https://server8.mp3quran.net/hani',
-  'ar.hudhaify': 'https://server9.mp3quran.net/hdf',
   'ar.shaatree': 'https://server11.mp3quran.net/shatri',
   'ar.abdullahbasfar': 'https://server6.mp3quran.net/bsfr',
   'ar.saadghamidi': 'https://server7.mp3quran.net/s_gmd',
   'ar.alghamdi': 'https://server7.mp3quran.net/s_gmd',
-  'ar.ayyoub': 'https://server16.mp3quran.net/ayy',
-  'ar.muhammadayyoub': 'https://server16.mp3quran.net/ayy'
+  'ar.mohammedsaadibrahim': 'https://archive.org/download/yol22454757yo5745247472472014_yahoo_002',
+  'ar.islamsobhi': 'https://server14.mp3quran.net/islam/Rewayat-Hafs-A-n-Assem'
 };
 
 /**
- * Get direct full surah audio URL for continuous single-file playback
+ * Get direct full surah audio URL for continuous single-file playback.
+ * Returns empty string if the surah is unavailable for this reciter.
  */
 export function getFullSurahAudioUrl(reciterId: string, surahNumber: number): string {
   const norm = normalizeReciterId(reciterId);
-  const server = MP3QURAN_SERVERS[norm];
-  if (server && surahNumber >= 1 && surahNumber <= 114) {
-    const sStr = String(surahNumber).padStart(3, '0');
-    return `${server}/${sStr}.mp3`;
+  const clampedSurah = Math.max(1, Math.min(114, surahNumber || 1));
+  if (!isSurahAvailableForReciter(norm, clampedSurah)) {
+    return '';
   }
-  const sStr = String(surahNumber || 1).padStart(3, '0');
-  return `https://server8.mp3quran.net/afs/${sStr}.mp3`;
+  const server = MP3QURAN_SERVERS[norm];
+  if (server) {
+    const filePart = UNPADDED_SURAH_FILENAME_RECITERS.has(norm)
+      ? String(clampedSurah)
+      : String(clampedSurah).padStart(3, '0');
+    return `${server}/${filePart}.mp3`;
+  }
+  return `https://cdn.mp3quran.net/audio/mishary-alafasy/r1/${String(clampedSurah).padStart(3, '0')}.mp3`;
 }
 
+/**
+ * Get secondary mirror URL for full surah single-file playback (never crosses to another reciter).
+ */
+export function getFullSurahAudioFallbackUrl(reciterId: string, surahNumber: number): string {
+  const norm = normalizeReciterId(reciterId);
+  const clampedSurah = Math.max(1, Math.min(114, surahNumber || 1));
+  if (!isSurahAvailableForReciter(norm, clampedSurah)) {
+    return '';
+  }
+  if (norm === 'ar.abdulbasitmujawwad') {
+    return `https://download.quranicaudio.com/qdc/abdul_baset/mujawwad/${clampedSurah}.mp3`;
+  }
+  const server = MP3QURAN_FALLBACK_SERVERS[norm];
+  if (server && server !== MP3QURAN_SERVERS[norm]) {
+    const sStr = String(clampedSurah).padStart(3, '0');
+    return `${server}/${sStr}.mp3`;
+  }
+  return '';
+}

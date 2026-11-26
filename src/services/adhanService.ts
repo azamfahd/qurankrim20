@@ -694,9 +694,6 @@ export class AdhanOfflineManager {
   public static async seedLocalAssets(settings?: AdhanSettings): Promise<void> {
     try {
       await this.preCacheSelectedMuezzins(settings);
-      for (const muezzin of MUEZZINS_LIST) {
-        await this.preCacheMuezzin(muezzin.id).catch(() => {});
-      }
     } catch (e) {
       console.warn("seedLocalAssets notice:", e);
     }
@@ -877,6 +874,15 @@ export class AdhanAudioEngine {
     try {
       // CRITICAL: If adhan is already actively playing or starting, NEVER run dummy audio or disturb playback!
       if (this.isPlaying() || this.isStartingPlayback) {
+        return;
+      }
+
+      // Fast path: once unlocked and no pending armed playback exists, skip re-running dummy checks
+      if (
+        this.isAudioUnlocked &&
+        !this.pendingArmedPlayback &&
+        this.sharedAudioContext?.state === 'running'
+      ) {
         return;
       }
 
@@ -1760,6 +1766,13 @@ export class AdhanAudioEngine {
         } catch (streamErr) {
           console.warn(`Stream attempt for ${muezzin.id} failed:`, streamErr);
         }
+      }
+
+      // If audio file / recitation is not found or failed to load, show Toast alert to user
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('show_toast', {
+          detail: { message: `عذراً، التلاوة للقارئ المختار (${muezzin.name}) غير متاحة حالياً.`, type: 'error' }
+        }));
       }
 
       if (thisSession !== this.currentSessionId) return { success: false, source: 'fallback_synth' };

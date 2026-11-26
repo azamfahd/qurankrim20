@@ -19,7 +19,7 @@ class EventEmitter {
 export interface DownloadTask {
   id: string;
   title: string;
-  type: 'adhan' | 'quran-surah' | 'quran-text' | 'adhan-all';
+  type: 'adhan' | 'quran-surah' | 'quran-full-surah' | 'quran-text' | 'adhan-all';
   payload: any;
   progress: number;
   status: 'pending' | 'downloading' | 'paused' | 'error' | 'completed';

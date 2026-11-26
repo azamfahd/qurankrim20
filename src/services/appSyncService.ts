@@ -76,6 +76,7 @@ export class AppSyncService {
 
   private static updateListeners = new Set<AppSyncUpdateListener>();
   private static alertListeners = new Set<AppSyncAlertListener>();
+  private static latestAlert: AppSyncAlertPayload | null = null;
 
   /**
    * Unified endpoints to fetch version.json with primary domain prioritized
@@ -172,7 +173,7 @@ export class AppSyncService {
       try {
         const url = endpoint.includes('?') ? `${endpoint}&${cacheBuster}` : `${endpoint}?${cacheBuster}`;
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 6000);
+        const timeoutId = setTimeout(() => controller.abort(), 2500);
 
         const res = await fetch(url, {
           cache: forceFresh ? 'no-store' : 'no-cache',
@@ -464,14 +465,14 @@ export class AppSyncService {
     this.init();
     this.alertListeners.add(listener);
 
-    // Initial value from AdminService
-    const unsubscribeAdmin = AdminService.subscribeToAnnouncement((ann) => {
-      listener(ann as unknown as AppSyncAlertPayload);
-    });
+    if (this.latestAlert !== null) {
+      try {
+        listener(this.latestAlert);
+      } catch {}
+    }
 
     return () => {
       this.alertListeners.delete(listener);
-      unsubscribeAdmin();
     };
   }
 
@@ -505,6 +506,7 @@ export class AppSyncService {
       if (!versionConfig?.latestVersion) return;
       const currentVer = this.getCurrentVersion();
       const isNewer = this.isNewer(currentVer, versionConfig.latestVersion);
+      const remoteVersionCode = Number((versionConfig as any).versionCode) || undefined;
 
       if (isNewer || versionConfig.forceUpdate) {
         const updateResult: AppSyncCheckResult = {
@@ -516,6 +518,7 @@ export class AppSyncService {
           sourceDomain: 'admin_realtime',
           data: {
             version: versionConfig.latestVersion,
+            versionCode: remoteVersionCode,
             title: `تحديث جديد متوفر للتطبيق (v${versionConfig.latestVersion})`,
             releaseNotes: versionConfig.releaseNotes,
             downloadUrl: versionConfig.apkDownloadUrl || GITHUB_RELEASE_APK_URL,
@@ -530,18 +533,19 @@ export class AppSyncService {
       }
     });
 
-    // 2. Subscribe to announcements in Supabase
+    // 2. Single shared Supabase subscription for announcements
     AdminService.subscribeToAnnouncement((ann) => {
-      if (ann && ann.active) {
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('app-sync-alert', { detail: ann }));
-        }
-        this.alertListeners.forEach((l) => {
-          try {
-            l(ann as unknown as AppSyncAlertPayload);
-          } catch {}
-        });
+      const payload = (ann as unknown as AppSyncAlertPayload) || null;
+      this.latestAlert = payload;
+
+      if (payload && payload.active && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('app-sync-alert', { detail: payload }));
       }
+      this.alertListeners.forEach((l) => {
+        try {
+          l(payload);
+        } catch {}
+      });
     });
   }
 
@@ -570,9 +574,11 @@ export class AppSyncService {
   }
 }
 
-// Auto-initialize AppSync on module load
+// Defer non-critical AppSync initialization slightly so initial UI renders first
 if (typeof window !== 'undefined') {
-  AppSyncService.init();
+  setTimeout(() => {
+    AppSyncService.init();
+  }, 1200);
 }
 
 // Unified export aliases

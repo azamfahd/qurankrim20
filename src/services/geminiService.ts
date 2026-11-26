@@ -51,7 +51,7 @@ export async function syncDefaultApiKeyFromWeb(): Promise<string | null> {
   for (const url of endpoints) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4000);
+      const timeout = setTimeout(() => controller.abort(), 2500);
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timeout);
 
@@ -62,7 +62,6 @@ export async function syncDefaultApiKeyFromWeb(): Promise<string | null> {
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem(SYNCED_KEY_STORAGE, validKey);
           }
-          console.info(`[GeminiService] Successfully retrieved default AI key from: ${url}`);
           return validKey;
         }
       }
@@ -71,28 +70,13 @@ export async function syncDefaultApiKeyFromWeb(): Promise<string | null> {
   return null;
 }
 
-// Background sync on app boot
-if (typeof window !== 'undefined') {
+// Background sync on app boot only if no API key is already available
+if (typeof window !== 'undefined' && !getPrioritizedGeminiKey()) {
   setTimeout(() => {
-    syncDefaultApiKeyFromWeb().catch(() => {});
-  }, 1000);
-}
-
-class PromptCache {
-  private static CACHE_KEY = 'anis_prompt_cache';
-
-  static get(prompt: string, style?: string, model?: string): any | null {
-    // Prompt caching disabled by design: All questions must generate fresh, real-time responses
-    return null;
-  }
-
-  static set(prompt: string, data: any, style?: string, model?: string): void {
-    // Prompt caching disabled
-  }
-
-  private static normalize(prompt: string): string {
-    return prompt.trim().toLowerCase();
-  }
+    if (!getPrioritizedGeminiKey()) {
+      syncDefaultApiKeyFromWeb().catch(() => {});
+    }
+  }, 1500);
 }
 
 
@@ -458,22 +442,6 @@ export class QuranChatSession {
 
     const style = this.settings.analysisStyle || 'smart_adaptive';
 
-    // 1. Check intelligent prompt cache first
-    const cachedResponse = PromptCache.get(userMessage, style, this.model);
-    if (cachedResponse) {
-      if (onProgress) {
-        await new Promise(resolve => setTimeout(resolve, 200));
-        onProgress('mapping');
-        await new Promise(resolve => setTimeout(resolve, 150));
-        onProgress('formatting');
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-      return {
-        ...cachedResponse,
-        analysisStyle: cachedResponse.analysisStyle || style
-      };
-    }
-
     let aiResult: any = null;
     let prioritizedKey = getPrioritizedGeminiKey(this.settings.apiKey);
 
@@ -639,9 +607,6 @@ export class QuranChatSession {
         summary: aiResult.summary,
         analysisStyle: style
       };
-
-      // 4. Cache the verified response
-      PromptCache.set(userMessage, finalResult, style, this.model);
 
       return finalResult;
     } catch (error: any) {

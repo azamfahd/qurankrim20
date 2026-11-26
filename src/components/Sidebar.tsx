@@ -4,8 +4,7 @@ import { UserSettings } from '../types';
 import { motion, AnimatePresence } from 'framer-motion';
 import { DhikrReminderService } from '../services/dhikrReminderService';
 import { AppUpdateService } from '../services/appUpdateService';
-import { AppSync } from '../services/appSyncService';
-import { AdminService, OWNER_EMAIL } from '../services/adminService';
+import { OWNER_EMAIL } from '../services/adminService';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -79,35 +78,30 @@ export const Sidebar = React.memo<SidebarProps>(({
 
     const handleUpdateAvailable = (e: any) => {
       if (e?.detail?.version) {
-        setAvailableUpdate(e.detail.version);
+        const cur = AppUpdateService.getCurrentVersion();
+        if (AppUpdateService.isNewer(cur, e.detail.version)) {
+          setAvailableUpdate(e.detail.version);
+        }
       }
     };
+
+    // Check cached remote version without spawning duplicate Supabase realtime channels
+    try {
+      const cachedRaw = localStorage.getItem('anis_appsync_version_cache');
+      if (cachedRaw) {
+        const parsed = JSON.parse(cachedRaw);
+        if (parsed?.version && AppUpdateService.isNewer(AppUpdateService.getCurrentVersion(), parsed.version)) {
+          setAvailableUpdate(parsed.version);
+        }
+      }
+    } catch {}
 
     window.addEventListener('app-update-completed', handleUpdateCompleted);
     window.addEventListener('app-update-available', handleUpdateAvailable);
 
-    // Unified AppSync update subscription across Web and APK
-    const unsubscribeSync = AppSync.subscribeToUpdates((result) => {
-      if (result.hasUpdate && result.remoteVersion) {
-        setAvailableUpdate(result.remoteVersion);
-      }
-    });
-
-    // Also listen to remote version changes for immediate badge notification
-    const unsubscribeVersion = AdminService.subscribeToVersionConfig((config) => {
-      if (config?.latestVersion) {
-        const cur = AppUpdateService.getCurrentVersion();
-        if (AppUpdateService.isNewer(cur, config.latestVersion)) {
-          setAvailableUpdate(config.latestVersion);
-        }
-      }
-    });
-
     return () => {
       window.removeEventListener('app-update-completed', handleUpdateCompleted);
       window.removeEventListener('app-update-available', handleUpdateAvailable);
-      unsubscribeSync();
-      unsubscribeVersion();
     };
   }, []);
 
@@ -343,22 +337,6 @@ export const Sidebar = React.memo<SidebarProps>(({
                 variant="settings"
               />
 
-              {/* Exclusive Owner Control Panel Button in Sidebar */}
-              {isOwner && (
-                <SidebarItem 
-                  icon={<Crown size={20} className="text-amber-500 animate-pulse" />} 
-                  label="لوحة تحكم مالك التطبيق" 
-                  badge="👑 المالك"
-                  onClick={() => {
-                    onClose();
-                    if (onOpenOwnerAdmin) {
-                      onOpenOwnerAdmin();
-                    }
-                  }} 
-                  variant="dhikr_alert"
-                />
-              )}
-
               <div className="pt-1 space-y-1.5">
                 <SidebarItem 
                   icon={<Share2 size={20} />} 
@@ -421,7 +399,7 @@ export const Sidebar = React.memo<SidebarProps>(({
                 إعداد المهندس/ عزام فهد
               </p>
               <p className="text-[10px] text-gray-400/80">
-                الإصدار 1.1.0
+                الإصدار {currentVersion}
               </p>
             </div>
           </motion.div>
@@ -583,34 +561,6 @@ const SidebarItem = ({
           {badge}
         </span>
       )}
-    </motion.button>
-  );
-};
-
-const SidebarItemCompact = ({ 
-  icon, 
-  label, 
-  onClick, 
-  variant = 'default' 
-}: { 
-  icon: React.ReactNode, 
-  label: string, 
-  onClick: () => void, 
-  variant?: keyof typeof VARIANT_MAP 
-}) => {
-  const currentVariant = VARIANT_MAP[variant] || VARIANT_MAP.default;
-  return (
-    <motion.button 
-      whileHover={{ scale: 1.02, y: -2 }}
-      whileTap={{ scale: 0.97 }}
-      transition={{ type: 'spring', stiffness: 450, damping: 25 }}
-      className={`w-full flex flex-col items-center justify-center gap-2.5 px-3 py-4 rounded-2xl transition-all duration-200 group border cursor-pointer ${currentVariant.bg}`}
-      onClick={onClick}
-    >
-      <div className={`p-2.5 rounded-xl transition-all duration-300 ${currentVariant.iconBg} group-hover:rotate-3 group-hover:scale-105 group-hover:shadow-md`}>
-        {React.cloneElement(icon as React.ReactElement<any>, { size: 18 })}
-      </div>
-      <span className={`font-black text-[11px] leading-tight tracking-wide text-center transition-colors ${currentVariant.text}`}>{label}</span>
     </motion.button>
   );
 };

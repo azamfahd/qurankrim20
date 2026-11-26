@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { AdminService, SystemAnnouncement, AppVersionConfig, OWNER_EMAIL, ANNOUNCEMENT_PRESETS } from '../services/adminService';
 import { AppSync } from '../services/appSyncService';
-import { SupabaseService, getSupabase } from '../services/supabaseService';
+import { SupabaseService } from '../services/supabaseService';
 import { APP_VERSION } from '../utils/apkConfig';
 
 interface OwnerAdminModalProps {
@@ -89,7 +89,6 @@ export const OwnerAdminModal: React.FC<OwnerAdminModalProps> = ({
   const [isOwnerLoggingIn, setIsOwnerLoggingIn] = useState(false);
 
   const isOwner = AdminService.isOwnerEmail(currentUserEmail) || 
-                  AdminService.isOwnerEmail(getSupabase()?.auth.getUser ? undefined : null) || 
                   (typeof localStorage !== 'undefined' && localStorage.getItem('anis_auth_email')?.toLowerCase() === OWNER_EMAIL.toLowerCase());
 
   const handleOwnerGoogleLogin = async () => {

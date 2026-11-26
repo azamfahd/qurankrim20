@@ -52,16 +52,11 @@ const QuranIndex = () => {
     const checkDownloadedSurahs = async () => {
       try {
         const reciterId = localStorage.getItem('quran_reciter') || 'ar.faresabbad';
+        const downloadedSet = await AudioCacheService.getDownloadedFullSurahNumbers(reciterId);
         const map: Record<number, boolean> = {};
-        for (const s of SURAHS_STATIC_LIST) {
-          const surahData = await QuranDataService.getSurah(s.number);
-          if (surahData && surahData.ayahs) {
-            const status = await AudioCacheService.getSurahDownloadStatus(s.number, s.numberOfAyahs, reciterId, surahData.ayahs);
-            if (status.isDownloaded) {
-              map[s.number] = true;
-            }
-          }
-        }
+        downloadedSet.forEach((num) => {
+          map[num] = true;
+        });
         setDownloadedSurahs(map);
       } catch (e) {
         console.warn('Error checking downloaded surahs:', e);
@@ -69,12 +64,14 @@ const QuranIndex = () => {
     };
     checkDownloadedSurahs();
 
-    const handleReciterChanged = () => {
+    const handleCacheOrReciterChanged = () => {
       checkDownloadedSurahs();
     };
-    window.addEventListener('quran_reciter_changed', handleReciterChanged);
+    window.addEventListener('quran_reciter_changed', handleCacheOrReciterChanged);
+    window.addEventListener('quran_full_surah_cache_changed', handleCacheOrReciterChanged);
     return () => {
-      window.removeEventListener('quran_reciter_changed', handleReciterChanged);
+      window.removeEventListener('quran_reciter_changed', handleCacheOrReciterChanged);
+      window.removeEventListener('quran_full_surah_cache_changed', handleCacheOrReciterChanged);
     };
   }, []);
 
@@ -430,7 +427,10 @@ const QuranIndex = () => {
 
       {/* Main Content Area */}
       <div 
-        onScroll={(e) => setIsScrolled(e.currentTarget.scrollTop > 15)}
+        onScroll={(e) => {
+          const top = e.currentTarget.scrollTop;
+          setIsScrolled((prev) => (prev ? top > 5 : top > 60));
+        }}
         className="flex-1 overflow-y-auto pb-24 custom-scrollbar pr-1"
       >
         {loading ? (
@@ -441,11 +441,8 @@ const QuranIndex = () => {
         ) : activeTab === 'surahs' ? (
           <div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
-              {processedSurahs.map((surah, i) => (
-                <motion.div
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: Math.min(i * 0.01, 0.2) }}
+              {processedSurahs.map((surah) => (
+                <div
                   key={surah.number}
                   onClick={() => handleSurahClick(surah)}
                   className="bg-white dark:bg-gray-900 border border-gray-100 dark:border-gray-800/80 rounded-xl p-3.5 cursor-pointer hover:shadow-sm transition-all hover:border-amber-500/20 group flex items-center justify-between relative overflow-hidden shadow-3xs"
@@ -497,13 +494,13 @@ const QuranIndex = () => {
                       <MoreHorizontal size={20} className="text-amber-600 dark:text-amber-400" />
                     </button>
                   </div>
-                </motion.div>
+                </div>
               ))}
             </div>
           </div>
         ) : activeTab === 'juzs' ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {juzsList.map((juz, i) => {
+            {juzsList.map((juz) => {
               let juzInfo = '';
               if (meta && meta.juzs && meta.juzs.references) {
                 const target = meta.juzs.references.find((j: any) => j.juz === juz);
@@ -513,10 +510,7 @@ const QuranIndex = () => {
               }
               
               return (
-                <motion.div
-                  initial={{ opacity: 0, scale: 0.96 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  transition={{ delay: i * 0.015 }}
+                <div
                   key={juz}
                   onClick={() => handleJuzClick(juz)}
                   className="bg-white dark:bg-gray-900 border border-emerald-900/10 dark:border-gray-800 rounded-2xl p-4 cursor-pointer hover:shadow-md transition-all hover:border-emerald-500/50 group flex items-center justify-between"
@@ -539,7 +533,7 @@ const QuranIndex = () => {
                   <div className="p-2 rounded-xl bg-gray-50 dark:bg-gray-800 text-gray-400 group-hover:text-emerald-600 transition-colors">
                     <ArrowUpRight size={18} />
                   </div>
-                </motion.div>
+                </div>
               );
             })}
           </div>
@@ -556,9 +550,7 @@ const QuranIndex = () => {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
                 {bookmarks.map((b, i) => (
-                <motion.div
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
+                <div
                   key={`bm-${b.surah}-${b.ayah}-${i}`}
                   onClick={() => handleBookmarkClick(b.surah, b.ayah)}
                   className="bg-white dark:bg-gray-900 border border-emerald-900/10 dark:border-gray-800 rounded-2xl p-4 flex justify-between items-center cursor-pointer hover:shadow-md transition-all group"
@@ -577,7 +569,7 @@ const QuranIndex = () => {
                     </div>
                   </div>
                   <ChevronLeft className="text-gray-400 group-hover:text-emerald-600 transition-colors" />
-                </motion.div>
+                </div>
                 ))}
               </div>
             )}

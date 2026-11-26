@@ -1,10 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Play, Pause, Copy, Check, Info, Sparkles, BookHeart, Share2, WifiOff, Bookmark as BookmarkIcon, Lightbulb, BookOpen, CheckCircle2, Headphones } from 'lucide-react';
 import { QuranResponse, Verse, Bookmark } from '../types';
-import { getQuranAudioUrl, getQuranAudioFallbackUrl, normalizeReciterId, getReciterName } from '../utils/quranAudio';
+import { normalizeReciterId, getReciterName } from '../utils/quranAudio';
 import { AudioCacheService } from '../quran-platform/services/audioCacheService';
-import { motion, AnimatePresence } from 'framer-motion';
-import { AudioPoolManager } from '../services/audioPoolManager';
+import { playSurahAyahSegment, AyahSegmentPlaybackHandle } from '../quran-platform/services/surahSegmentAudio';
+import { motion } from 'framer-motion';
 
 const CopyButton: React.FC<{ text: string, label?: string }> = ({ text, label }) => {
   const [copied, setCopied] = useState(false);
@@ -114,7 +114,7 @@ const VerseSection: React.FC<{
   const [isPlaying, setIsPlaying] = useState(false);
   const [isCached, setIsCached] = useState(false);
   const [activeTab, setActiveTab] = useState<'tafsir' | 'tadabbur'>('tafsir');
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const segmentHandleRef = useRef<AyahSegmentPlaybackHandle | null>(null);
 
   // Dynamically resolve reciter: prefers reciter prop, then storage, with real-time event sync
   const [currentReciter, setCurrentReciter] = useState<string>(() => {
@@ -147,132 +147,76 @@ const VerseSection: React.FC<{
 
   useEffect(() => {
     let isMounted = true;
+    setIsPlaying(false);
+    if (segmentHandleRef.current) {
+      segmentHandleRef.current.stop();
+      segmentHandleRef.current = null;
+    }
+
     const checkCache = async () => {
-      const url = getQuranAudioUrl(activeReciter, verse.number, verse.surahNumber, verse.ayahNumber);
-      if (url) {
-        const cached = await AudioCacheService.isUrlCached(url);
-        if (isMounted) setIsCached(cached);
+      if (verse.surahNumber) {
+        try {
+          const st = await AudioCacheService.getFullSurahOfflineStatus(activeReciter, verse.surahNumber);
+          if (isMounted) setIsCached(st.isDownloaded);
+        } catch {
+          if (isMounted) setIsCached(false);
+        }
+      } else if (isMounted) {
+        setIsCached(false);
       }
     };
     checkCache();
     return () => {
       isMounted = false;
-      if (audioRef.current) {
-        AudioPoolManager.release(audioRef.current);
-        audioRef.current = null;
+      if (segmentHandleRef.current) {
+        segmentHandleRef.current.stop();
+        segmentHandleRef.current = null;
       }
     };
   }, [verse, activeReciter]);
 
   const toggleAudio = async () => {
     if (isPlaying) {
-      if (audioRef.current) {
-        AudioPoolManager.release(audioRef.current);
-        audioRef.current = null;
+      if (segmentHandleRef.current) {
+        segmentHandleRef.current.pause();
       }
       setIsPlaying(false);
       return;
     }
 
-    if (!audioRef.current) {
-      const primaryUrl = getQuranAudioUrl(activeReciter, verse.number, verse.surahNumber, verse.ayahNumber);
-      const fallbackUrl1 = getQuranAudioFallbackUrl(activeReciter, verse.number, verse.surahNumber, verse.ayahNumber);
-      
-      const candidateUrls: string[] = [];
-      if (primaryUrl) candidateUrls.push(primaryUrl);
-      if (fallbackUrl1 && !candidateUrls.includes(fallbackUrl1)) candidateUrls.push(fallbackUrl1);
-      
-      // Fallback: EveryAyah Alafasy if not already in candidates
-      if (verse.surahNumber && verse.ayahNumber) {
-        const sStr = String(verse.surahNumber).padStart(3, '0');
-        const aStr = String(verse.ayahNumber).padStart(3, '0');
-        const alafasyUrl = `https://everyayah.com/data/Alafasy_128kbps/${sStr}${aStr}.mp3`;
-        if (!candidateUrls.includes(alafasyUrl)) candidateUrls.push(alafasyUrl);
-      }
-
-      let candidateIndex = 0;
-
-      const tryPlayCandidate = async (): Promise<void> => {
-        if (candidateIndex >= candidateUrls.length) {
-          // Last resort attempt: fetch dynamic URL from AlQuran Cloud API
-          if (verse.surahNumber && verse.ayahNumber) {
-            try {
-              const apiRes = await fetch(`https://api.alquran.cloud/v1/ayah/${verse.surahNumber}:${verse.ayahNumber}/${activeReciter}`);
-              if (apiRes.ok) {
-                const data = await apiRes.json();
-                if (data?.data?.audio && !candidateUrls.includes(data.data.audio)) {
-                  candidateUrls.push(data.data.audio);
-                  await tryPlayCandidate();
-                  return;
-                }
-              }
-            } catch {}
-          }
-
-          setIsPlaying(false);
-          if (audioRef.current) {
-            AudioPoolManager.release(audioRef.current);
-            audioRef.current = null;
-          }
-          onShowToast('تعذر تشغيل التلاوة الصوتية حالياً', 'error');
-          return;
-        }
-
-        const rawUrl = candidateUrls[candidateIndex];
-        candidateIndex++;
-
-        try {
-          const resolvedSrc = await AudioCacheService.getAudioSource(rawUrl);
-          const audio = AudioPoolManager.acquire();
-          audioRef.current = audio;
-          audio.src = resolvedSrc;
-
-          audio.onended = () => {
-            setIsPlaying(false);
-            if (audioRef.current === audio) {
-              AudioPoolManager.release(audio);
-              audioRef.current = null;
-            }
-          };
-
-          audio.onerror = () => {
-            if (audioRef.current === audio) {
-              AudioPoolManager.release(audio);
-              audioRef.current = null;
-            }
-            tryPlayCandidate();
-          };
-
-          const playPromise = audio.play();
-          if (playPromise !== undefined) {
-            await playPromise;
-          }
-          setIsPlaying(true);
-        } catch (err: any) {
-          if (err?.name === 'AbortError' || err?.message?.includes('interrupted')) {
-            return;
-          }
-          console.warn('Audio play attempt notice:', err?.message || err);
-          if (audioRef.current) {
-            AudioPoolManager.release(audioRef.current);
-            audioRef.current = null;
-          }
-          tryPlayCandidate();
-        }
-      };
-
-      await tryPlayCandidate();
-    } else {
-      try {
-        await audioRef.current.play();
+    if (segmentHandleRef.current) {
+      const resumed = await segmentHandleRef.current.resume();
+      if (resumed) {
         setIsPlaying(true);
-      } catch (err: any) {
-        if (err?.name !== 'AbortError') {
-          console.warn('Audio resume notice:', err?.message || err);
-          setIsPlaying(false);
-        }
+        return;
       }
+      segmentHandleRef.current.stop();
+      segmentHandleRef.current = null;
     }
+
+    if (!verse.surahNumber || !verse.ayahNumber) {
+      onShowToast('تعذر تحديد السورة والآية للتشغيل', 'error');
+      return;
+    }
+
+    setIsPlaying(true);
+    segmentHandleRef.current = playSurahAyahSegment({
+      surahNumber: verse.surahNumber,
+      ayahNumber: verse.ayahNumber,
+      reciterId: activeReciter,
+      onStart: () => {
+        setIsPlaying(true);
+      },
+      onEnded: () => {
+        segmentHandleRef.current = null;
+        setIsPlaying(false);
+      },
+      onError: (msg) => {
+        segmentHandleRef.current = null;
+        setIsPlaying(false);
+        onShowToast(msg || 'تعذر تشغيل التلاوة الصوتية حالياً', 'error');
+      }
+    });
   };
 
   const copyText = `${verse.arabicText} ﴿${verse.ayahNumber}﴾\n[سورة ${verse.surahName}]\n\n- عبر تطبيق أنيس القلوب`;
@@ -284,11 +228,9 @@ const VerseSection: React.FC<{
           title: `سورة ${verse.surahName} - آية ${verse.ayahNumber}`,
           text: copyText,
         });
-      } catch (error) {
-        console.log('Error sharing', error);
-      }
+      } catch {}
     } else {
-      navigator.clipboard.writeText(copyText);
+      navigator.clipboard?.writeText(copyText).catch(() => {});
       onShowToast('تم نسخ الآية الكريمة للمشاركة', 'success');
     }
   };
@@ -412,50 +354,46 @@ const VerseSection: React.FC<{
         </div>
 
         <div className="relative">
-          <AnimatePresence mode="wait">
-            {activeTab === 'tafsir' ? (
-              <motion.div
-                key="tafsir"
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.15 }}
-                className="bg-white rounded-xl p-3 sm:p-4 border border-amber-200/80 shadow-2xs relative"
-              >
-                <div className="flex items-center gap-1.5 mb-2 pb-1.5 border-b border-amber-100 text-[11px] font-black text-amber-950 drop-shadow-[0_0.5px_0.5px_rgba(0,0,0,0.06)]">
-                  <BookHeart size={13} className="text-amber-600" />
-                  <span>بيان المعاني وتفسير الآية:</span>
-                </div>
-                <div className={`explanation-text text-slate-950 font-bold sm:font-semibold drop-shadow-[0_0.5px_0.5px_rgba(0,0,0,0.08)] ${sizeClass}`}>
-                  {renderHighlightedText(verse.tafsir)}
-                </div>
-              </motion.div>
-            ) : (
-              <motion.div
-                key="tadabbur"
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.15 }}
-                className="bg-gradient-to-br from-emerald-50/80 via-white to-emerald-50/40 rounded-xl p-3 sm:p-4 border border-emerald-200 shadow-2xs relative"
-              >
-                <div className="flex items-center gap-1.5 mb-2 pb-1.5 border-b border-emerald-100 text-[11px] font-black text-emerald-950 drop-shadow-[0_0.5px_0.5px_rgba(0,0,0,0.06)]">
-                  <Sparkles size={13} className="text-emerald-600" />
-                  <span>لطائف التدبر والمقاصد الإيمانية:</span>
-                </div>
-                <div className={`explanation-text text-slate-950 font-bold sm:font-semibold drop-shadow-[0_0.5px_0.5px_rgba(0,0,0,0.08)] ${sizeClass}`}>
-                  {renderHighlightedText(verse.tadabbur)}
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+          {activeTab === 'tafsir' ? (
+            <motion.div
+              key="tafsir"
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.15 }}
+              className="bg-white rounded-xl p-3 sm:p-4 border border-amber-200/80 shadow-2xs relative"
+            >
+              <div className="flex items-center gap-1.5 mb-2 pb-1.5 border-b border-amber-100 text-[11px] font-black text-amber-950 drop-shadow-[0_0.5px_0.5px_rgba(0,0,0,0.06)]">
+                <BookHeart size={13} className="text-amber-600" />
+                <span>بيان المعاني وتفسير الآية:</span>
+              </div>
+              <div className={`explanation-text text-slate-950 font-bold sm:font-semibold drop-shadow-[0_0.5px_0.5px_rgba(0,0,0,0.08)] ${sizeClass}`}>
+                {renderHighlightedText(verse.tafsir)}
+              </div>
+            </motion.div>
+          ) : (
+            <motion.div
+              key="tadabbur"
+              initial={{ opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.15 }}
+              className="bg-gradient-to-br from-emerald-50/80 via-white to-emerald-50/40 rounded-xl p-3 sm:p-4 border border-emerald-200 shadow-2xs relative"
+            >
+              <div className="flex items-center gap-1.5 mb-2 pb-1.5 border-b border-emerald-100 text-[11px] font-black text-emerald-950 drop-shadow-[0_0.5px_0.5px_rgba(0,0,0,0.06)]">
+                <Sparkles size={13} className="text-emerald-600" />
+                <span>لطائف التدبر والمقاصد الإيمانية:</span>
+              </div>
+              <div className={`explanation-text text-slate-950 font-bold sm:font-semibold drop-shadow-[0_0.5px_0.5px_rgba(0,0,0,0.08)] ${sizeClass}`}>
+                {renderHighlightedText(verse.tadabbur)}
+              </div>
+            </motion.div>
+          )}
         </div>
       </div>
     </div>
   );
 };
 
-export const ResultCard: React.FC<{ 
+export const ResultCard = React.memo<{ 
   data: QuranResponse, 
   isOnline?: boolean,
   bookmarks?: Bookmark[],
@@ -463,25 +401,10 @@ export const ResultCard: React.FC<{
   reciter?: string,
   onShowToast: (message: string, type?: 'success' | 'error' | 'info') => void;
   onOpenQuran?: (surah?: number, ayah?: number, view?: any) => void;
-}> = ({ data, isOnline = true, bookmarks = [], onToggleBookmark = () => {}, reciter, onShowToast, onOpenQuran }) => {
+}>(({ data, isOnline = true, bookmarks = [], onToggleBookmark = () => {}, reciter, onShowToast, onOpenQuran }) => {
   // Default is 'reading-size-comfortable' (حجم نص متوسط، أنيق ومريح للقراءة)
   const [readingSize, setReadingSize] = useState<'reading-size-compact' | 'reading-size-comfortable' | 'reading-size-large'>('reading-size-comfortable');
 
-  useEffect(() => {
-    if (!data?.verses || data.verses.length === 0 || !isOnline) return;
-
-    const activeReciter = normalizeReciterId(reciter || localStorage.getItem('quran_reciter') || 'ar.faresabbad');
-    data.verses.forEach(async (v) => {
-      try {
-        const url = getQuranAudioUrl(activeReciter, v.number, v.surahNumber, v.ayahNumber);
-        if (url) {
-          await AudioCacheService.cacheAudioUrl(url);
-        }
-      } catch (e) {
-        console.warn("Auto audio cache failed for verse:", v.surahNumber, v.ayahNumber, e);
-      }
-    });
-  }, [data, reciter, isOnline]);
 
   return (
     <div className="w-full h-full mx-auto px-0 sm:px-1 flex flex-col flex-1 pb-4">
@@ -556,7 +479,7 @@ export const ResultCard: React.FC<{
                 type="button"
                 onClick={() => {
                   const fullText = `${data.title}\n\n${data.introMessage}\n\n${(data.verses || []).map(v => `${v.arabicText} (${v.surahName} : ${v.ayahNumber})\n\nالتفسير: ${v.tafsir}\n\nالتدبر: ${v.tadabbur}`).join('\n\n---\n\n')}\n\nالتفكر: ${data.tafakkur || ''}\n\nالخلاصة: ${data.summary}\n\n- تم بواسطة تطبيق أنيس القلوب`;
-                  navigator.clipboard.writeText(fullText);
+                  navigator.clipboard?.writeText(fullText).catch(() => {});
                   onShowToast('تم نسخ التحليل كاملاً', 'success');
                 }}
                 className="flex items-center gap-1 px-2.5 py-1 bg-amber-100 hover:bg-amber-200/80 text-amber-950 rounded-xl shadow-2xs transition-all text-xs font-bold cursor-pointer border border-amber-300/60"
@@ -683,4 +606,4 @@ export const ResultCard: React.FC<{
       </motion.div>
     </div>
   );
-};
+});

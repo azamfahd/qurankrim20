@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { BookOpen, RefreshCw } from 'lucide-react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 
 const VERSES = [
   { text: "إِنَّ مَعَ الْعُسْرِ يُسْرًا", surah: "الشرح", ayah: 6 },
@@ -79,34 +79,31 @@ export const DailyVerse = React.memo<DailyVerseProps>(({ onOpenQuran }) => {
         </button>
       </div>
 
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={`${verse.surah}-${verse.ayah}-${verse.text}`}
-          initial={{ opacity: 0, scale: 0.98, y: 6 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.98, y: -6 }}
-          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-          className="flex flex-col items-center relative z-10 my-1"
-        >
-          <div className="relative w-full text-center">
-            {/* Soft text glow effect */}
-            <div className="absolute inset-0 bg-[var(--color-gold-light)]/15 blur-lg rounded-full scale-105 pointer-events-none"></div>
-            
-            <p 
-              className="relative z-10 text-xl sm:text-2xl md:text-[26px] font-bold leading-[2.1] text-[#11241C] mb-3 px-2 quran-text tracking-normal drop-shadow-xs"
-              style={{ textShadow: '0 1px 2px rgba(197, 160, 89, 0.25)' }}
-            >
-              "{verse.text}"
-            </p>
-          </div>
+      <motion.div
+        key={`${verse.surah}-${verse.ayah}-${verse.text}`}
+        initial={{ opacity: 0, y: 4 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+        className="flex flex-col items-center relative z-10 my-1"
+      >
+        <div className="relative w-full text-center">
+          {/* Soft text glow effect */}
+          <div className="absolute inset-0 bg-[var(--color-gold-light)]/15 blur-lg rounded-full scale-105 pointer-events-none"></div>
           
-          <div className="flex items-center gap-1.5 text-xs sm:text-[13px] font-black text-[#7A5812] bg-[#F1E5D1]/90 px-3 py-1 rounded-lg border border-[var(--color-gold)]/50 shadow-2xs backdrop-blur-xs">
-            <span className="font-outfit">سورة {verse.surah}</span>
-            <span className="w-1 h-1 rounded-full bg-[var(--color-gold)]"></span>
-            <span className="font-outfit">الآية {verse.ayah}</span>
-          </div>
-        </motion.div>
-      </AnimatePresence>
+          <p 
+            className="relative z-10 text-xl sm:text-2xl md:text-[26px] font-bold leading-[2.1] text-[#11241C] mb-3 px-2 quran-text tracking-normal drop-shadow-xs"
+            style={{ textShadow: '0 1px 2px rgba(197, 160, 89, 0.25)' }}
+          >
+            "{verse.text}"
+          </p>
+        </div>
+        
+        <div className="flex items-center gap-1.5 text-xs sm:text-[13px] font-black text-[#7A5812] bg-[#F1E5D1]/90 px-3 py-1 rounded-lg border border-[var(--color-gold)]/50 shadow-2xs backdrop-blur-xs">
+          <span className="font-outfit">سورة {verse.surah}</span>
+          <span className="w-1 h-1 rounded-full bg-[var(--color-gold)]"></span>
+          <span className="font-outfit">الآية {verse.ayah}</span>
+        </div>
+      </motion.div>
     </div>
   );
 });

@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
 import { QuranDataService } from '../services/QuranDataService';
+import { SURAHS_STATIC_LIST } from '../data/surahsData';
 
 type ViewType = 'index' | 'reader' | 'tafsir' | 'info' | 'memorize' | 'stats';
 
@@ -33,16 +34,18 @@ interface QuranContextProps {
   setCurrentPage: (page: number) => void;
   isAudioPlaying: boolean;
   setIsAudioPlaying: (playing: boolean) => void;
+  isAudioSessionActive: boolean;
+  stopAudioPlayback: () => void;
   reciter: string;
   setReciter: (reciter: string) => void;
   fontSize: number;
   setFontSize: (size: number) => void;
-  readingMode: 'page' | 'scroll';
-  setReadingMode: (mode: 'page' | 'scroll') => void;
   mushafTheme: MushafTheme;
   setMushafTheme: (theme: MushafTheme) => void;
   showSettingsModal: boolean;
   setShowSettingsModal: (show: boolean) => void;
+  showAudioModal: boolean;
+  setShowAudioModal: (show: boolean) => void;
   showSurahSettingsModal: boolean;
   setShowSurahSettingsModal: (show: boolean) => void;
   surahSettingsNumber: number;
@@ -66,6 +69,27 @@ interface QuranContextProps {
   setPlaybackRate: (val: number) => void;
   verseDelay: number;
   setVerseDelay: (val: number) => void;
+  fullSurahTargetAyah: number | null;
+  setFullSurahTargetAyah: (ayah: number | null) => void;
+  playRequestToken: number;
+  startAudioPlayback: (
+    surahNum: number,
+    ayahNum?: number,
+    options?: {
+      fromSurahStart?: boolean;
+      preserveRepeat?: boolean;
+      customRange?: { start: number; end: number; repeatCount?: number };
+    }
+  ) => void;
+  sleepTimerRemainingSec: number | null;
+  setSleepTimerRemainingSec: React.Dispatch<React.SetStateAction<number | null>>;
+  sleepTimerMinutes: number | null;
+  setSleepTimer: (minutes: number | null) => void;
+  rangePickMode: 'idle' | 'pick_start' | 'pick_end';
+  rangePickOrigin: { surah: number; ayah: number } | null;
+  beginRangePick: (startFrom?: { surah: number; ayah: number }) => void;
+  completeRangePickTap: (surah: number, ayah: number) => void;
+  cancelRangePick: () => void;
 }
 
 const QuranContext = createContext<QuranContextProps | undefined>(undefined);
@@ -139,15 +163,22 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
     if (propsAyah) setCurrentAyah(propsAyah);
     if (propsView) setCurrentView(propsView);
   }, [propsSurah, propsAyah, propsView]);
-  const [isAudioPlaying, setIsAudioPlaying] = useState<boolean>(false);
+
+  const [isAudioPlaying, setIsAudioPlayingState] = useState<boolean>(false);
+  const [isAudioSessionActive, setIsAudioSessionActive] = useState<boolean>(false);
   const [reciter, setReciterState] = useState<string>(() => localStorage.getItem('quran_reciter') || 'ar.faresabbad');
+
+  const playingAyahNumberRef = useRef<number | null>(null);
 
   const setReciter = useCallback((newReciter: string) => {
     setReciterState(newReciter);
+    if (playingAyahNumberRef.current && playingAyahNumberRef.current > 1) {
+      setFullSurahTargetAyah(playingAyahNumberRef.current);
+    }
     try {
       localStorage.setItem('quran_reciter', newReciter);
       window.dispatchEvent(new CustomEvent('quran_reciter_changed', { detail: newReciter }));
-    } catch (e) {}
+    } catch {}
   }, []);
 
   useEffect(() => {
@@ -164,10 +195,11 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
       window.removeEventListener('storage', handleReciterChange);
     };
   }, [reciter]);
+
   const [fontSize, setFontSize] = useState<number>(22);
-  const [readingMode, setReadingMode] = useState<'page' | 'scroll'>('page');
   const [mushafTheme, setMushafTheme] = useState<MushafTheme>(localStorage.getItem('quran_mushaf_theme') as MushafTheme || 'royal_green');
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
+  const [showAudioModal, setShowAudioModal] = useState<boolean>(false);
   const [showSurahSettingsModal, setShowSurahSettingsModal] = useState<boolean>(false);
   const [surahSettingsNumber, setSurahSettingsNumber] = useState<number>(1);
 
@@ -175,12 +207,37 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
     setSurahSettingsNumber(surahNum || currentSurah || 1);
     setShowSurahSettingsModal(true);
   };
+
   const [playingAyahNumber, setPlayingAyahNumber] = useState<number | null>(null);
+  playingAyahNumberRef.current = playingAyahNumber;
   const [rangeStart, setRangeStart] = useState<number>(1);
-  const [rangeEnd, setRangeEnd] = useState<number>(7);
-  const [repeatMode, setRepeatMode] = useState<'none' | 'ayah' | 'range'>('none');
+  const [rangeEnd, setRangeEnd] = useState<number>(() => {
+    const initialSurahNum = propsSurah || Number(localStorage.getItem('quran_last_surah') || '1');
+    return SURAHS_STATIC_LIST.find(s => s.number === initialSurahNum)?.numberOfAyahs || 7;
+  });
+  const [repeatMode, setRepeatModeState] = useState<'none' | 'ayah' | 'range'>('none');
   const [repeatTimes, setRepeatTimes] = useState<number>(1);
   const [isImmersive, setIsImmersive] = useState<boolean>(false);
+  const [fullSurahTargetAyah, setFullSurahTargetAyah] = useState<number | null>(null);
+  const [playRequestToken, setPlayRequestToken] = useState<number>(0);
+  const [sleepTimerMinutes, setSleepTimerMinutes] = useState<number | null>(null);
+  const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState<number | null>(null);
+  const [rangePickMode, setRangePickMode] = useState<'idle' | 'pick_start' | 'pick_end'>('idle');
+  const [rangePickOrigin, setRangePickOrigin] = useState<{ surah: number; ayah: number } | null>(null);
+
+  const setSleepTimer = useCallback((minutes: number | null) => {
+    if (!minutes || minutes <= 0) {
+      setSleepTimerMinutes(null);
+      setSleepTimerRemainingSec(null);
+    } else {
+      setSleepTimerMinutes(minutes);
+      setSleepTimerRemainingSec(Math.round(minutes * 60));
+    }
+  }, []);
+
+  const setRepeatMode = useCallback((mode: 'none' | 'ayah' | 'range') => {
+    setRepeatModeState(mode);
+  }, []);
 
   const [continuousPlay, setContinuousPlayState] = useState<boolean>(() => {
     return localStorage.getItem('quran_continuous_play') !== 'false';
@@ -207,23 +264,136 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
     localStorage.setItem('quran_verse_delay', val.toString());
   };
 
+  const startAudioPlayback = useCallback((
+    surahNum: number,
+    ayahNum: number = 1,
+    options?: {
+      fromSurahStart?: boolean;
+      preserveRepeat?: boolean;
+      customRange?: { start: number; end: number; repeatCount?: number };
+    }
+  ) => {
+    const surahMeta = SURAHS_STATIC_LIST.find(s => s.number === surahNum);
+    const totalAyahs = surahMeta?.numberOfAyahs || 7;
+    const targetAyah = options?.customRange
+      ? Math.max(1, Math.min(options.customRange.start, totalAyahs))
+      : options?.fromSurahStart
+      ? 1
+      : Math.max(1, Math.min(ayahNum, totalAyahs));
+
+    pendingPositionRef.current = { surah: surahNum, ayah: targetAyah };
+    setCurrentSurah(surahNum);
+    setCurrentAyah(targetAyah);
+
+    if (options?.customRange) {
+      const clampedStart = Math.max(1, Math.min(options.customRange.start, totalAyahs));
+      const clampedEnd = Math.max(clampedStart, Math.min(options.customRange.end, totalAyahs));
+      setFullSurahTargetAyah(clampedStart);
+      setPlayingAyahNumber(clampedStart);
+      setRepeatModeState('range');
+      setRangeStart(clampedStart);
+      setRangeEnd(clampedEnd);
+      if (options.customRange.repeatCount !== undefined) {
+        setRepeatTimes(options.customRange.repeatCount);
+      }
+    } else {
+      setFullSurahTargetAyah(targetAyah);
+      setPlayingAyahNumber(targetAyah);
+
+      if (surahNum !== currentSurah) {
+        if (!options?.preserveRepeat) {
+          setRepeatModeState('none');
+        }
+        setRangeStart(1);
+        setRangeEnd(totalAyahs);
+      } else if (options?.fromSurahStart) {
+        if (!options?.preserveRepeat || repeatMode === 'ayah') {
+          setRepeatModeState('none');
+        }
+        setRangeStart(1);
+        setRangeEnd(totalAyahs);
+      } else if (repeatMode === 'range' && (targetAyah < rangeStart || targetAyah > rangeEnd)) {
+        setRepeatModeState('none');
+        setRangeStart(1);
+        setRangeEnd(totalAyahs);
+      }
+    }
+
+    setPlayRequestToken(prev => prev + 1);
+    setIsAudioSessionActive(true);
+    setIsAudioPlayingState(true);
+  }, [currentSurah, repeatMode, rangeStart, rangeEnd]);
+
+  const beginRangePick = useCallback((startFrom?: { surah: number; ayah: number }) => {
+    if (startFrom) {
+      setRangePickOrigin(startFrom);
+      setRangePickMode('pick_end');
+    } else {
+      setRangePickOrigin(null);
+      setRangePickMode('pick_start');
+    }
+  }, []);
+
+  const cancelRangePick = useCallback(() => {
+    setRangePickMode('idle');
+    setRangePickOrigin(null);
+  }, []);
+
+  const completeRangePickTap = useCallback((surah: number, ayah: number) => {
+    if (rangePickMode === 'pick_start') {
+      setRangePickOrigin({ surah, ayah });
+      setRangePickMode('pick_end');
+      return;
+    }
+
+    if (rangePickMode === 'pick_end') {
+      if (!rangePickOrigin || rangePickOrigin.surah !== surah) {
+        setRangePickOrigin({ surah, ayah });
+        return;
+      }
+
+      const startAyah = Math.min(rangePickOrigin.ayah, ayah);
+      const endAyah = Math.max(rangePickOrigin.ayah, ayah);
+      const effectiveRepeat = repeatTimes === 1 ? 3 : repeatTimes;
+
+      setRangePickMode('idle');
+      setRangePickOrigin(null);
+
+      startAudioPlayback(surah, startAyah, {
+        customRange: { start: startAyah, end: endAyah, repeatCount: effectiveRepeat }
+      });
+    }
+  }, [rangePickMode, rangePickOrigin, repeatTimes, startAudioPlayback]);
+
+  const setIsAudioPlaying = useCallback((playing: boolean) => {
+    setIsAudioPlayingState(playing);
+    if (playing) {
+      setIsAudioSessionActive(true);
+    }
+  }, []);
+
+  const stopAudioPlayback = useCallback(() => {
+    setIsAudioPlayingState(false);
+    setIsAudioSessionActive(false);
+    setFullSurahTargetAyah(null);
+    setPlayingAyahNumber(null);
+    setSleepTimerMinutes(null);
+    setSleepTimerRemainingSec(null);
+    window.dispatchEvent(new CustomEvent('quran_audio_command', { detail: { action: 'stop' } }));
+  }, []);
+
   // Synchronize currentPage when currentSurah or currentAyah changes
   useEffect(() => {
     let active = true;
 
-    // Check if there is a pending atomic position update
     const pending = pendingPositionRef.current;
     if (pending) {
-      // If the current state doesn't match the pending atomic update yet,
-      // it means we are in an intermediate render state. Skip this effect!
       if (currentSurah !== pending.surah || currentAyah !== pending.ayah) {
         return;
       }
-      // Once they both match, we can clear the pending ref
       pendingPositionRef.current = null;
     }
 
-    // 1. Instant fallback for start of Surah
     if (currentAyah === 1) {
       const startPage = SURAH_START_PAGES[currentSurah - 1];
       if (startPage && startPage !== currentPage) {
@@ -232,12 +402,10 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
       }
     }
 
-    // 2. Dynamic lookup for specific Ayah (e.g. from search, bookmarks)
     const syncPage = async () => {
       try {
         const surah = await QuranDataService.getSurah(currentSurah);
         if (!active || !surah || !surah.ayahs) return;
-        
         const ayahObj = surah.ayahs.find((a: any) => a.numberInSurah === currentAyah);
         if (ayahObj && ayahObj.page && ayahObj.page !== currentPage) {
           setCurrentPage(ayahObj.page);
@@ -246,7 +414,7 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
         console.error('Error synchronizing page:', error);
       }
     };
-    
+
     syncPage();
     return () => {
       active = false;
@@ -267,16 +435,18 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
         setCurrentPage,
         isAudioPlaying,
         setIsAudioPlaying,
+        isAudioSessionActive,
+        stopAudioPlayback,
         reciter,
         setReciter,
         fontSize,
         setFontSize,
-        readingMode,
-        setReadingMode,
         mushafTheme,
         setMushafTheme,
         showSettingsModal,
         setShowSettingsModal,
+        showAudioModal,
+        setShowAudioModal,
         showSurahSettingsModal,
         setShowSurahSettingsModal,
         surahSettingsNumber,
@@ -300,6 +470,19 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
         setPlaybackRate,
         verseDelay,
         setVerseDelay,
+        fullSurahTargetAyah,
+        setFullSurahTargetAyah,
+        playRequestToken,
+        startAudioPlayback,
+        sleepTimerRemainingSec,
+        setSleepTimerRemainingSec,
+        sleepTimerMinutes,
+        setSleepTimer,
+        rangePickMode,
+        rangePickOrigin,
+        beginRangePick,
+        completeRangePickTap,
+        cancelRangePick,
       }}
     >
       {children}
@@ -314,4 +497,3 @@ export const useQuranContext = () => {
   }
   return context;
 };
-

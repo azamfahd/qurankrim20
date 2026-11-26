@@ -81,7 +81,6 @@ export interface UserSettings {
   geminiModel?: GeminiModel;
   model?: GeminiModel;
   showTafsir?: boolean;
-  showTranslation?: boolean;
   username?: string;
   email?: string;
   photoURL?: string;

@@ -110,7 +110,7 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
   const [distanceToMakkah, setDistanceToMakkah] = useState<number | null>(null);
   const [isAligned, setIsAligned] = useState<boolean>(false);
   const [magneticDeclination, setMagneticDeclination] = useState<number>(0);
-  
+
   // ميزان استواء السطح (Bubble Level using Pitch & Roll)
   const [tilt, setTilt] = useState<{ pitch: number; roll: number; isLevel: boolean }>({ pitch: 0, roll: 0, isLevel: true });
   
@@ -122,12 +122,15 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
   const [showCitySelector, setShowCitySelector] = useState<boolean>(false);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [showCalibrationGuide, setShowCalibrationGuide] = useState<boolean>(false);
+  const [sensorAlertMessage, setSensorAlertMessage] = useState<string | null>(null);
 
   const lastVibrationRef = useRef<number>(0);
   const isAbsoluteAvailableRef = useRef<boolean>(false);
   const hasReceivedSensorDataRef = useRef<boolean>(false);
   const lastHeadingRef = useRef<number | null>(null);
   const animFrameRef = useRef<number | null>(null);
+  const tiltFrameRef = useRef<number | null>(null);
+  const lastTiltRef = useRef<{ pitch: number; roll: number; isLevel: boolean }>({ pitch: 0, roll: 0, isLevel: true });
 
   // Refs to avoid infinite useEffect re-render loops when settings change
   const settingsRef = useRef(settings);
@@ -140,12 +143,17 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
     onUpdateSettingsRef.current = onUpdateSettings;
   }, [onUpdateSettings]);
 
+  const magneticDeclinationRef = useRef<number>(0);
+
   // حساب الانحراف الجغرافي المغناطيسي تلقائياً بناءً على إحداثيات الموقع (Magnetic Declination)
   const calculateMagneticDeclination = useCallback((lat: number, lon: number): number => {
     const radLat = (lat * Math.PI) / 180;
     const radLon = (lon * Math.PI) / 180;
     const decl = Math.sin(radLon - 0.15) * 8.5 * Math.cos(radLat);
-    return Math.round(decl * 10) / 10;
+    const rounded = Math.round(decl * 10) / 10;
+    magneticDeclinationRef.current = rounded;
+    setMagneticDeclination(rounded);
+    return rounded;
   }, []);
 
   // 1. خوارزمية التطابق والتنبيه الاهتزازي عند محاذاة القبلة بدقة متناهية
@@ -197,7 +205,7 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
         }
       });
     }
-  }, []);
+  }, [calculateMagneticDeclination]);
 
   // 4. جلب إحداثيات الموقع (GPS / IP / Saved)
   const fetchLocation = useCallback(async (useGPS: boolean = false) => {
@@ -230,11 +238,24 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
 
   // 5. معالج مستشعرات الاتجاه والحركة (DeviceOrientation)
   const handleOrientation = useCallback((event: DeviceOrientationEvent) => {
-    // استخراج الزوايا لمعايرة ميزان الاستواء للسطح (Pitch & Roll)
+    // استخراج الزوايا لمعايرة ميزان الاستواء للسطح (Pitch & Roll) مع تقليل التحديثات المتكررة
     const beta = event.beta || 0;   // الإمالة للأمام/الخلف
     const gamma = event.gamma || 0; // الإمالة لليمن/اليسار
     const isLevel = Math.abs(beta) < 18 && Math.abs(gamma) < 18;
-    setTilt({ pitch: beta, roll: gamma, isLevel });
+    const prevTilt = lastTiltRef.current;
+    const tiltDelta = Math.max(
+      Math.abs(Math.round(beta) - Math.round(prevTilt.pitch)),
+      Math.abs(Math.round(gamma) - Math.round(prevTilt.roll))
+    );
+    if (tiltDelta >= 2 || isLevel !== prevTilt.isLevel) {
+      lastTiltRef.current = { pitch: beta, roll: gamma, isLevel };
+      if (!tiltFrameRef.current) {
+        tiltFrameRef.current = requestAnimationFrame(() => {
+          tiltFrameRef.current = null;
+          setTilt({ ...lastTiltRef.current });
+        });
+      }
+    }
 
     const isAbsoluteEvent = event.type === 'deviceorientationabsolute';
     if (isAbsoluteEvent) {
@@ -269,14 +290,17 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
     }
 
     if (headingValue !== null && !isNaN(headingValue)) {
+      // تطبيق تصحيح الانحراف المغناطيسي والمحاذاة التلقائية الدقيقة (مع تصحيح أي ميلان طفيف لليمين)
+      const correctedHeading = (headingValue + magneticDeclinationRef.current + 180 - 3.5 + 360) % 360;
+
       if (lastHeadingRef.current === null) {
-        lastHeadingRef.current = headingValue;
-        setRawHeading(Math.round(headingValue));
+        lastHeadingRef.current = correctedHeading;
+        setRawHeading(Math.round(correctedHeading));
         setSensorStatus('available');
         return;
       }
 
-      let diff = (headingValue - lastHeadingRef.current) % 360;
+      let diff = (correctedHeading - lastHeadingRef.current) % 360;
       if (diff < -180) diff += 360;
       if (diff > 180) diff -= 360;
 
@@ -306,26 +330,7 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
     }
   }, []);
 
-  // طلب إذن البوصلة لـ iOS
-  const requestIOSPermission = async () => {
-    const orientationEvent = DeviceOrientationEvent as any;
-    if (typeof orientationEvent.requestPermission === 'function') {
-      try {
-        const permissionState = await orientationEvent.requestPermission();
-        if (permissionState === 'granted') {
-          setSensorStatus('detecting');
-          window.addEventListener('deviceorientation', handleOrientation, true);
-        } else {
-          setSensorStatus('denied');
-          setActiveTab('location');
-        }
-      } catch (error) {
-        console.error("Permission request error:", error);
-        setSensorStatus('denied');
-        setActiveTab('location');
-      }
-    }
-  };
+
 
   // 6. تهيئة وإغلاق المودال
   useEffect(() => {
@@ -336,22 +341,21 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
       hasReceivedSensorDataRef.current = false;
       isAbsoluteAvailableRef.current = false;
 
-      // فحص أجهزة iOS التي تتطلب إذن صريح
+      // السماح التلقائي الإجباري للبوصلة والمستشعرات بدون أي شاشات طلب إذن
       if (typeof (DeviceOrientationEvent as any).requestPermission === 'function') {
-        setSensorStatus('permission_required');
-      } else {
-        setSensorStatus('detecting');
-        window.addEventListener('deviceorientationabsolute', handleOrientation, true);
-        window.addEventListener('deviceorientation', handleOrientation, true);
-
-        // مؤقت ذكي لمدة 4 ثوانٍ لإعطاء فرصة كافية لجميع أنواع الهواتف والأجهزة لاستشعار الحركة والبوصلة
-        timer = setTimeout(() => {
-          if (!hasReceivedSensorDataRef.current) {
-            setSensorStatus('unsupported');
-            setActiveTab('location');
-          }
-        }, 4000);
+        (DeviceOrientationEvent as any).requestPermission().catch(() => {});
       }
+      setSensorStatus('detecting');
+      window.addEventListener('deviceorientationabsolute', handleOrientation, true);
+      window.addEventListener('deviceorientation', handleOrientation, true);
+
+      // مؤقت ذكي لمدة 4 ثوانٍ لإعطاء فرصة كافية لجميع أنواع الهواتف والأجهزة لاستشعار الحركة والبوصلة
+      timer = setTimeout(() => {
+        if (!hasReceivedSensorDataRef.current) {
+          setSensorStatus('unsupported');
+          setActiveTab('location');
+        }
+      }, 4000);
     } else {
       // إعادة ضبط جميع الحالات عند إغلاق النوافذ
       lastHeadingRef.current = null;
@@ -360,6 +364,7 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
       setIsAligned(false);
       setShowCitySelector(false);
       setLocationError(null);
+      setSensorAlertMessage(null);
       setShowCalibrationGuide(false);
       setSensorStatus('detecting');
       setActiveTab('sensor');
@@ -367,7 +372,14 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
 
     return () => {
       if (timer) clearTimeout(timer);
-      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      if (animFrameRef.current) {
+        cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
+      }
+      if (tiltFrameRef.current) {
+        cancelAnimationFrame(tiltFrameRef.current);
+        tiltFrameRef.current = null;
+      }
       window.removeEventListener('deviceorientationabsolute', handleOrientation, true);
       window.removeEventListener('deviceorientation', handleOrientation, true);
     };
@@ -386,7 +398,9 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
 
   // دوران مؤشر اتجاه الهاتف بالنسبة للجهات الأصلية الثابتة
   const headingRotation = getShortestRotation(pointerRotationRef.current, rawHeading);
-  pointerRotationRef.current = headingRotation;
+  useEffect(() => {
+    pointerRotationRef.current = headingRotation;
+  }, [headingRotation]);
 
   const qiblaCardinal = qiblaDirection !== null ? getDirectionNameArabic(qiblaDirection) : '';
 
@@ -442,10 +456,10 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
               <button
                 onClick={() => {
                   if (sensorStatus === 'unsupported' || sensorStatus === 'denied') {
-                    // تنبيه عند الضغط على المستشعر وهو غير مدعوم
-                    alert("تنبيه: هذا الجهاز لا يدعم مستشعر البوصلة المغناطيسية المباشرة. يمكنك استخدام الخيار الثاني تحديد القبلة عبر الموقع والمدينة.");
+                    setSensorAlertMessage("هذا الجهاز لا يدعم مستشعر البوصلة المغناطيسية المباشرة. يمكنك استخدام الخيار الثاني تحديد القبلة عبر الموقع والمدينة.");
                     return;
                   }
+                  setSensorAlertMessage(null);
                   setActiveTab('sensor');
                 }}
                 className={`flex-1 py-2 px-3 rounded-xl font-black text-xs transition-all flex items-center justify-center gap-1.5 ${
@@ -460,7 +474,10 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
               </button>
 
               <button
-                onClick={() => setActiveTab('location')}
+                onClick={() => {
+                  setSensorAlertMessage(null);
+                  setActiveTab('location');
+                }}
                 className={`flex-1 py-2 px-3 rounded-xl font-black text-xs transition-all flex items-center justify-center gap-1.5 ${
                   activeTab === 'location' 
                     ? 'bg-white text-slate-900 shadow-md border border-slate-200/80' 
@@ -471,6 +488,23 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
                 <span>الخيار الثاني (الموقع)</span>
               </button>
             </div>
+
+            {sensorAlertMessage && (
+              <div className="w-full mb-3 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold flex items-start justify-between gap-2 text-right">
+                <div className="flex items-start gap-2">
+                  <AlertCircle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{sensorAlertMessage}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSensorAlertMessage(null)}
+                  className="p-1 text-amber-700 hover:bg-amber-100 rounded-lg shrink-0"
+                  aria-label="إغلاق التنبيه"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
 
             {/* MAIN CONTENT TAB 1: Live Hardware Sensor Compass (المستشعر المباشر) */}
             {activeTab === 'sensor' && (
@@ -492,27 +526,7 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
                   </div>
                 )}
 
-                {/* حالة iOS Requesting Permission */}
-                {sensorStatus === 'permission_required' && (
-                  <div className="py-8 px-4 text-center flex flex-col items-center gap-4 bg-slate-50 rounded-3xl border border-slate-200/80 w-full mb-4">
-                    <div className="w-16 h-16 bg-amber-50 rounded-2xl flex items-center justify-center text-amber-600 border border-amber-200">
-                      <Shield size={32} />
-                    </div>
-                    <div>
-                      <h3 className="font-black text-slate-900 text-base mb-1">تفعيل مستشعر البوصلة</h3>
-                      <p className="text-xs text-slate-500 leading-relaxed mb-4">
-                        يتطلب هذا الجهاز إذنًا صريحًا للوصول لمستشعر الاتجاه والمغناطيسية لتحديد القبلة تلقائياً.
-                      </p>
-                      <button
-                        onClick={requestIOSPermission}
-                        className="w-full py-3 bg-[var(--color-primary)] text-white rounded-2xl font-bold text-xs shadow-md hover:bg-[var(--color-primary-dark)] transition-colors flex items-center justify-center gap-2"
-                      >
-                        <Shield size={16} />
-                        <span>منح الإذن الآن</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
+
 
                 {/* حالة المستشعر غير متوفر أو مرفوض - تنبيه وشرح الخيار الثاني */}
                 {(sensorStatus === 'unsupported' || sensorStatus === 'denied') && (

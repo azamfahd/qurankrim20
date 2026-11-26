@@ -9,7 +9,9 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useQuranContext } from '../store/QuranContext';
 import { QuranDataService } from '../services/QuranDataService';
 import { AudioCacheService } from '../services/audioCacheService';
-import { getQuranAudioUrl } from '../../utils/quranAudio';
+import { getFullSurahAudioUrl, getFullSurahAudioFallbackUrl, normalizeReciterId } from '../../utils/quranAudio';
+import { AudioTimingService, SurahTimingsResult } from '../services/audioTimingService';
+import { playSurahAyahSegment, AyahSegmentPlaybackHandle } from '../services/surahSegmentAudio';
 import { getCleanSurahName } from './AyahMarker';
 import QuranGamesHub from './QuranGamesHub';
 import { AudioPoolManager } from '../../services/audioPoolManager';
@@ -70,8 +72,42 @@ const QuranMemorize: React.FC = () => {
   const [currentPassageRepeatCount, setCurrentPassageRepeatCount] = useState<number>(1);
   const [isPausedBetweenVerses, setIsPausedBetweenVerses] = useState<boolean>(false);
 
-  // Audio ref for repetition studio
+  // Audio refs for repetition studio (unified Full-Surah + AudioTimingService)
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const repTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const repLastJumpAtRef = useRef<number>(0);
+  const repSessionActiveRef = useRef<boolean>(false);
+  const repStateRef = useRef<{
+    ayahNum: number;
+    vRepeat: number;
+    pRepeat: number;
+    segmentEndSec: number | null;
+    timings: SurahTimingsResult | null;
+  }>({
+    ayahNum: 1,
+    vRepeat: 1,
+    pRepeat: 1,
+    segmentEndSec: null,
+    timings: null,
+  });
+  const repConfigRef = useRef({
+    repStartAyah,
+    repEndAyah,
+    verseRepeats,
+    passageRepeats,
+    pauseSeconds,
+    currentSurah,
+    reciter,
+  });
+  repConfigRef.current = {
+    repStartAyah,
+    repEndAyah,
+    verseRepeats,
+    passageRepeats,
+    pauseSeconds,
+    currentSurah,
+    reciter,
+  };
 
   // --- TAB 3: VOICE RECITATION & MEMORY TEST STATE ---
   const [testSubTab, setTestSubTab] = useState<'voice_recitation' | 'hide_words' | 'ordering' | 'mistakes'>('voice_recitation');
@@ -100,7 +136,7 @@ const QuranMemorize: React.FC = () => {
   const [showStagesStepper, setShowStagesStepper] = useState<boolean>(false); // Collapsible stepper card
   const [isOrderingTextMasked, setIsOrderingTextMasked] = useState<boolean>(true); // Masked text for stage 2 ordering test
   const [playingCorrectionAyah, setPlayingCorrectionAyah] = useState<number | null>(null);
-  const correctionAudioRef = useRef<HTMLAudioElement | null>(null);
+  const correctionHandleRef = useRef<AyahSegmentPlaybackHandle | null>(null);
   const [voiceTargetAyahNum, setVoiceTargetAyahNum] = useState<number>(1);
   const [liveTranscript, setLiveTranscript] = useState<string>('');
   const [matchedWordIndices, setMatchedWordIndices] = useState<number[]>([]);
@@ -119,55 +155,49 @@ const QuranMemorize: React.FC = () => {
 
   useEffect(() => {
     return () => {
+      repSessionActiveRef.current = false;
+      if (repTimerRef.current) {
+        clearTimeout(repTimerRef.current);
+        repTimerRef.current = null;
+      }
       if (audioRef.current) {
         AudioPoolManager.release(audioRef.current);
         audioRef.current = null;
       }
-      if (correctionAudioRef.current) {
-        AudioPoolManager.release(correctionAudioRef.current);
-        correctionAudioRef.current = null;
+      if (correctionHandleRef.current) {
+        correctionHandleRef.current.stop();
+        correctionHandleRef.current = null;
       }
     };
   }, []);
 
   const playAyahCorrection = (ayahNum: number) => {
-    if (playingCorrectionAyah === ayahNum && correctionAudioRef.current) {
-      AudioPoolManager.release(correctionAudioRef.current);
-      correctionAudioRef.current = null;
+    if (playingCorrectionAyah === ayahNum && correctionHandleRef.current) {
+      correctionHandleRef.current.stop();
+      correctionHandleRef.current = null;
       setPlayingCorrectionAyah(null);
       return;
     }
 
-    if (correctionAudioRef.current) {
-      AudioPoolManager.release(correctionAudioRef.current);
-      correctionAudioRef.current = null;
+    if (correctionHandleRef.current) {
+      correctionHandleRef.current.stop();
+      correctionHandleRef.current = null;
     }
 
-    const url = getQuranAudioUrl(reciter || 'ar.alafasy', currentSurah, ayahNum);
-    const audio = AudioPoolManager.acquire();
-    audio.src = url;
-    correctionAudioRef.current = audio;
     setPlayingCorrectionAyah(ayahNum);
-
-    audio.play().catch(err => {
-      if (err?.name === 'AbortError' || err?.message?.includes('interrupted')) {
-        return;
+    correctionHandleRef.current = playSurahAyahSegment({
+      surahNumber: currentSurah,
+      ayahNumber: ayahNum,
+      reciterId: reciter || 'ar.alafasy',
+      onEnded: () => {
+        correctionHandleRef.current = null;
+        setPlayingCorrectionAyah(null);
+      },
+      onError: () => {
+        correctionHandleRef.current = null;
+        setPlayingCorrectionAyah(null);
       }
-      console.warn("Audio correction playback notice:", err?.message || err);
-      AudioPoolManager.release(audio);
-      if (correctionAudioRef.current === audio) {
-        correctionAudioRef.current = null;
-      }
-      setPlayingCorrectionAyah(null);
     });
-
-    audio.onended = () => {
-      AudioPoolManager.release(audio);
-      if (correctionAudioRef.current === audio) {
-        correctionAudioRef.current = null;
-      }
-      setPlayingCorrectionAyah(null);
-    };
   };
 
   // --- TWO-STAGE OFFICIAL EXAM STATE ---
@@ -265,9 +295,7 @@ const QuranMemorize: React.FC = () => {
 
     return () => {
       isMounted = false;
-      if (audioRef.current) {
-        audioRef.current.pause();
-      }
+      stopRepetition();
     };
   }, [currentSurah]);
 
@@ -348,160 +376,178 @@ const QuranMemorize: React.FC = () => {
     setSelectedPlan(null);
   };
 
-  // --- AUDIO REPETITION LOGIC ---
-  const getAudioUrl = (surah: number, ayah: number) => {
-    const ayahObj = surahData?.ayahs?.find((a: any) => a.numberInSurah === ayah);
-    return getQuranAudioUrl(reciter, ayahObj?.number, surah, ayah);
-  };
-
-  const playRepetition = () => {
-    if (isPlayingRepetition) {
-      if (audioRef.current) {
-        AudioPoolManager.release(audioRef.current);
-        audioRef.current = null;
-      }
-      setIsPlayingRepetition(false);
-      return;
+  // --- UNIFIED FULL-SURAH REPETITION ENGINE ---
+  const stopRepetition = () => {
+    repSessionActiveRef.current = false;
+    if (repTimerRef.current) {
+      clearTimeout(repTimerRef.current);
+      repTimerRef.current = null;
     }
-
-    setIsPlayingRepetition(true);
-    setCurrentRepAyah(repStartAyah);
-    setCurrentVerseRepeatCount(1);
-    setCurrentPassageRepeatCount(1);
-    playAyahAudio(repStartAyah, 1, 1);
-  };
-
-  const playAyahAudio = async (ayahNum: number, vRepeat: number, pRepeat: number) => {
     if (audioRef.current) {
       AudioPoolManager.release(audioRef.current);
       audioRef.current = null;
     }
+    setIsPausedBetweenVerses(false);
+    setIsPlayingRepetition(false);
+  };
 
-    const rawUrl = getAudioUrl(currentSurah, ayahNum);
-    const audioSrc = await AudioCacheService.getAudioSource(rawUrl);
-    const audio = AudioPoolManager.acquire();
-    audio.src = audioSrc;
-    audioRef.current = audio;
+  const seekAndPlayRepSegment = (audio: HTMLAudioElement, ayahNum: number, vRepeat: number, pRepeat: number) => {
+    if (!repSessionActiveRef.current || audioRef.current !== audio) return;
+    const timings = repStateRef.current.timings;
+    const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : undefined;
+    const bounds = timings ? AudioTimingService.getAyahSegmentBounds(timings, ayahNum, duration) : null;
 
-    const setupEndedHandler = (audioInstance: HTMLAudioElement) => {
-      audioInstance.onended = () => {
-        AudioPoolManager.release(audioInstance);
-        if (audioRef.current === audioInstance) {
-          audioRef.current = null;
-        }
+    repStateRef.current.ayahNum = ayahNum;
+    repStateRef.current.vRepeat = vRepeat;
+    repStateRef.current.pRepeat = pRepeat;
+    repStateRef.current.segmentEndSec = bounds ? bounds.endSec : null;
+    repLastJumpAtRef.current = Date.now();
 
-        // Verse repeat logic
-        if (vRepeat < verseRepeats) {
-          if (pauseSeconds > 0) {
-            setIsPausedBetweenVerses(true);
-            setTimeout(() => {
-              setIsPausedBetweenVerses(false);
-              setCurrentVerseRepeatCount(vRepeat + 1);
-              playAyahAudio(ayahNum, vRepeat + 1, pRepeat);
-            }, pauseSeconds * 1000);
-          } else {
-            setCurrentVerseRepeatCount(vRepeat + 1);
-            playAyahAudio(ayahNum, vRepeat + 1, pRepeat);
-          }
-        } else {
-          // Verse completed repeats, move to next verse or end of passage
-          if (ayahNum < repEndAyah) {
-            const nextAyah = ayahNum + 1;
-            if (pauseSeconds > 0) {
-              setIsPausedBetweenVerses(true);
-              setTimeout(() => {
-                setIsPausedBetweenVerses(false);
-                setCurrentRepAyah(nextAyah);
-                setCurrentVerseRepeatCount(1);
-                playAyahAudio(nextAyah, 1, pRepeat);
-              }, pauseSeconds * 1000);
-            } else {
-              setCurrentRepAyah(nextAyah);
-              setCurrentVerseRepeatCount(1);
-              playAyahAudio(nextAyah, 1, pRepeat);
-            }
-          } else {
-            // Passage completed 1 loop, check passageRepeats
-            if (pRepeat < passageRepeats) {
-              if (pauseSeconds > 0) {
-                setIsPausedBetweenVerses(true);
-                setTimeout(() => {
-                  setIsPausedBetweenVerses(false);
-                  setCurrentPassageRepeatCount(pRepeat + 1);
-                  setCurrentRepAyah(repStartAyah);
-                  setCurrentVerseRepeatCount(1);
-                  playAyahAudio(repStartAyah, 1, pRepeat + 1);
-                }, pauseSeconds * 1000);
-              } else {
-                setCurrentPassageRepeatCount(pRepeat + 1);
-                setCurrentRepAyah(repStartAyah);
-                setCurrentVerseRepeatCount(1);
-                playAyahAudio(repStartAyah, 1, pRepeat + 1);
-              }
-            } else {
-              // Completed all verse & passage repeats!
-              setIsPlayingRepetition(false);
-              audioRef.current = null;
-            }
-          }
-        }
-      };
-    };
-
-    audio.onerror = async () => {
-      console.warn("Audio load error, trying fallback endpoint for:", currentSurah, ayahNum);
-      AudioPoolManager.release(audio);
-      if (audioRef.current === audio) {
-        audioRef.current = null;
-      }
+    if (bounds) {
       try {
-        const response = await fetch(`https://api.alquran.cloud/v1/ayah/${currentSurah}:${ayahNum}/${reciter}`);
-        const result = await response.json();
-        if (result.code === 200 && result.data?.audio) {
-          const fallbackAudio = AudioPoolManager.acquire();
-          fallbackAudio.src = result.data.audio;
-          audioRef.current = fallbackAudio;
-          setupEndedHandler(fallbackAudio);
-          fallbackAudio.play().catch(err => {
-            AudioPoolManager.release(fallbackAudio);
-            if (audioRef.current === fallbackAudio) {
-              audioRef.current = null;
-            }
-            if (err?.name === 'AbortError' || err?.message?.includes('interrupted')) {
-              return;
-            }
-            console.warn('Fallback audio playback notice:', err?.message || err);
-            setIsPlayingRepetition(false);
-          });
-          return;
-        }
-      } catch (e) {
-        console.warn('Fallback fetch error:', e);
-      }
-      setIsPlayingRepetition(false);
-    };
+        audio.currentTime = bounds.startSec;
+      } catch {}
+    }
 
-    setupEndedHandler(audio);
-
-    audio.play().catch(err => {
-      if (err?.name === 'AbortError' || err?.message?.includes('interrupted')) {
-        return;
-      }
-      console.warn('Audio playback notice:', err?.message || err);
-      AudioPoolManager.release(audio);
-      if (audioRef.current === audio) {
-        audioRef.current = null;
-      }
-      setIsPlayingRepetition(false);
+    audio.play().catch((err) => {
+      if (err?.name === 'AbortError' || err?.message?.includes('interrupted')) return;
+      console.warn('Repetition audio playback notice:', err?.message || err);
+      stopRepetition();
     });
   };
 
-  const stopRepetition = () => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current = null;
+  const advanceRepetitionStep = (audio: HTMLAudioElement) => {
+    if (!repSessionActiveRef.current || audioRef.current !== audio) return;
+    const cfg = repConfigRef.current;
+    const { ayahNum, vRepeat, pRepeat } = repStateRef.current;
+
+    let nextAyah = ayahNum;
+    let nextVRepeat = vRepeat;
+    let nextPRepeat = pRepeat;
+
+    if (vRepeat < cfg.verseRepeats) {
+      nextVRepeat = vRepeat + 1;
+    } else if (ayahNum < cfg.repEndAyah) {
+      nextAyah = ayahNum + 1;
+      nextVRepeat = 1;
+    } else if (pRepeat < cfg.passageRepeats) {
+      nextPRepeat = pRepeat + 1;
+      nextAyah = cfg.repStartAyah;
+      nextVRepeat = 1;
+    } else {
+      stopRepetition();
+      return;
     }
-    setIsPlayingRepetition(false);
+
+    const applyNextStep = () => {
+      if (!repSessionActiveRef.current || audioRef.current !== audio) return;
+      setIsPausedBetweenVerses(false);
+      setCurrentRepAyah(nextAyah);
+      setCurrentVerseRepeatCount(nextVRepeat);
+      setCurrentPassageRepeatCount(nextPRepeat);
+      seekAndPlayRepSegment(audio, nextAyah, nextVRepeat, nextPRepeat);
+    };
+
+    if (cfg.pauseSeconds > 0) {
+      audio.pause();
+      setIsPausedBetweenVerses(true);
+      if (repTimerRef.current) clearTimeout(repTimerRef.current);
+      repTimerRef.current = setTimeout(() => {
+        repTimerRef.current = null;
+        applyNextStep();
+      }, cfg.pauseSeconds * 1000);
+    } else {
+      applyNextStep();
+    }
+  };
+
+  const playRepetition = async () => {
+    if (isPlayingRepetition) {
+      stopRepetition();
+      return;
+    }
+
+    stopRepetition();
+    repSessionActiveRef.current = true;
+    setIsPlayingRepetition(true);
+    setCurrentRepAyah(repStartAyah);
+    setCurrentVerseRepeatCount(1);
+    setCurrentPassageRepeatCount(1);
+
+    const normReciter = normalizeReciterId(reciter || 'ar.alafasy');
+    const primaryUrl = getFullSurahAudioUrl(normReciter, currentSurah);
+    const fallbackUrl = getFullSurahAudioFallbackUrl(normReciter, currentSurah);
+    const offlineSrc = await AudioCacheService.getFullSurahPlayableSource(normReciter, currentSurah);
+
+    if (!repSessionActiveRef.current) return;
+
+    const candidateUrls: string[] = [];
+    if (offlineSrc) candidateUrls.push(offlineSrc);
+    if (primaryUrl && !candidateUrls.includes(primaryUrl)) candidateUrls.push(primaryUrl);
+    if (fallbackUrl && !candidateUrls.includes(fallbackUrl)) candidateUrls.push(fallbackUrl);
+
+    if (candidateUrls.length === 0) {
+      stopRepetition();
+      return;
+    }
+
+    let candidateIdx = 0;
+    const audio = AudioPoolManager.acquire();
+    audioRef.current = audio;
+    repStateRef.current = {
+      ayahNum: repStartAyah,
+      vRepeat: 1,
+      pRepeat: 1,
+      segmentEndSec: null,
+      timings: AudioTimingService.getCachedTimingsSync(normReciter, currentSurah),
+    };
+
+    const tryNextSource = () => {
+      if (!repSessionActiveRef.current || audioRef.current !== audio) return;
+      if (candidateIdx >= candidateUrls.length) {
+        stopRepetition();
+        return;
+      }
+      audio.src = candidateUrls[candidateIdx++];
+      audio.load();
+    };
+
+    audio.onloadedmetadata = async () => {
+      if (!repSessionActiveRef.current || audioRef.current !== audio) return;
+      const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : undefined;
+      if (!repStateRef.current.timings) {
+        let fetched = await AudioTimingService.getSurahTimings(normReciter, currentSurah, duration);
+        if (!fetched && duration) {
+          fetched = await AudioTimingService.buildEstimatedTimings(currentSurah, duration);
+        }
+        repStateRef.current.timings = fetched;
+      }
+      if (!repSessionActiveRef.current || audioRef.current !== audio) return;
+      seekAndPlayRepSegment(audio, repStateRef.current.ayahNum, repStateRef.current.vRepeat, repStateRef.current.pRepeat);
+    };
+
+    audio.ontimeupdate = () => {
+      if (!repSessionActiveRef.current || audioRef.current !== audio) return;
+      if (Date.now() - repLastJumpAtRef.current < 700) return;
+      const endSec = repStateRef.current.segmentEndSec;
+      if (endSec !== null && audio.currentTime >= endSec - 0.08) {
+        repLastJumpAtRef.current = Date.now();
+        advanceRepetitionStep(audio);
+      }
+    };
+
+    audio.onended = () => {
+      if (!repSessionActiveRef.current || audioRef.current !== audio) return;
+      repLastJumpAtRef.current = Date.now();
+      advanceRepetitionStep(audio);
+    };
+
+    audio.onerror = () => {
+      if (!repSessionActiveRef.current || audioRef.current !== audio) return;
+      tryNextSource();
+    };
+
+    tryNextSource();
   };
 
   // --- HIDE WORDS HELPER ---
@@ -1407,8 +1453,7 @@ const QuranMemorize: React.FC = () => {
 
       {/* TAB 1: MEMORIZATION PLANS */}
       {activeTab === 'plans' && (
-        <AnimatePresence mode="wait">
-          {!activePlan ? (
+          !activePlan ? (
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} key="no-plan" className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -1808,8 +1853,7 @@ const QuranMemorize: React.FC = () => {
                 </div>
               </div>
             </motion.div>
-          )}
-        </AnimatePresence>
+          )
       )}
 
       {/* TAB 2: REPETITION STUDIO */}

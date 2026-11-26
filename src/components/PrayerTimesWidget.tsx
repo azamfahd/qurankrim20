@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Clock, MapPin, Settings } from 'lucide-react';
 import { UserSettings } from '../types';
 import { calculateAccuratePrayerTimes, AdhanAudioEngine } from '../services/adhanService';
@@ -20,6 +20,9 @@ export const PrayerTimesWidget = React.memo<PrayerTimesWidgetProps>(({
   onOpenAdhanSettings,
   onOpenLocationSettings
 }) => {
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
   const [schedule, setSchedule] = useState(() => 
     calculateAccuratePrayerTimes(settings?.location, new Date(), settings?.adhanSettings?.calculationMethod)
   );
@@ -54,8 +57,8 @@ export const PrayerTimesWidget = React.memo<PrayerTimesWidgetProps>(({
             if (parsed?.latitude && parsed?.longitude) {
               lat = parsed.latitude;
               lng = parsed.longitude;
-              if (!settings?.location) {
-                onUpdateSettings({ ...settings, location: parsed });
+              if (!settingsRef.current?.location) {
+                onUpdateSettings({ ...settingsRef.current, location: parsed });
               }
             }
           }
@@ -89,7 +92,7 @@ export const PrayerTimesWidget = React.memo<PrayerTimesWidgetProps>(({
       const loc = await LocationService.autoDetectLocation(true);
       if (loc) {
         onUpdateSettings({
-          ...settings,
+          ...settingsRef.current,
           location: loc
         });
       }

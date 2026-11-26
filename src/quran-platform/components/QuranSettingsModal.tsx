@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
-  X, BookOpen, Layers, Palette, Type, Check, Settings, ChevronLeft, ChevronRight, Hash, 
-  Volume2, Heart, Target, BarChart2, RefreshCw, Cloud, Database, Sparkles, 
-  Loader2, ArrowDownToLine, Trash2, Compass, 
-  Info
+  X, BookOpen, Palette, Type, Check, Settings, ChevronLeft, ChevronRight, Hash, 
+  Volume2, Target, BarChart2, RefreshCw, Cloud, Database, Sparkles, 
+  Loader2, ArrowDownToLine, Trash2
 } from 'lucide-react';
 import { useQuranContext } from '../store/QuranContext';
 import { QuranSyncService } from '../services/quranSyncService';
@@ -17,14 +16,12 @@ export { MUSHAF_THEMES };
 
 export const RECITERS = QURAN_RECITERS;
 
-export type SettingsTab = 'display' | 'khatmah_stats' | 'sync' | 'quick_access';
+export type SettingsTab = 'display' | 'khatmah_stats' | 'sync';
 
 export const QuranSettingsModal: React.FC = () => {
   const { 
     showSettingsModal, 
     setShowSettingsModal, 
-    readingMode, 
-    setReadingMode, 
     mushafTheme, 
     setMushafTheme,
     fontSize,
@@ -37,9 +34,6 @@ export const QuranSettingsModal: React.FC = () => {
   } = useQuranContext();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('display');
-  const [showTranslation, setShowTranslation] = useState<boolean>(() => {
-    return localStorage.getItem('quran_show_translation') === 'true';
-  });
 
   const [memorizationStats, setMemorizationStats] = useState<{ memorizedAyahs: number; stars: number; streak: number }>({ memorizedAyahs: 0, stars: 0, streak: 1 });
   const [khatmasList, setKhatmasList] = useState<any[]>([]);
@@ -67,11 +61,11 @@ export const QuranSettingsModal: React.FC = () => {
 
   useEffect(() => {
     if (showSettingsModal) {
-      const preferredTab = localStorage.getItem('quran_settings_preferred_tab') as SettingsTab | null;
+      const preferredTab = localStorage.getItem('quran_settings_preferred_tab');
       if (preferredTab) {
-        if ((preferredTab as string) === 'stats' || (preferredTab as string) === 'memorize') {
+        if (preferredTab === 'stats' || preferredTab === 'memorize') {
           setActiveTab('khatmah_stats');
-        } else {
+        } else if (preferredTab === 'display' || preferredTab === 'khatmah_stats' || preferredTab === 'sync') {
           setActiveTab(preferredTab);
         }
         localStorage.removeItem('quran_settings_preferred_tab');
@@ -278,7 +272,6 @@ export const QuranSettingsModal: React.FC = () => {
           quran_quiz_stats: localStorage.getItem('quran_quiz_stats'),
           quran_reciter: localStorage.getItem('quran_reciter'),
           quran_theme: localStorage.getItem('quran_theme'),
-          quran_show_translation: localStorage.getItem('quran_show_translation'),
           quran_khatmas_list: localStorage.getItem('quran_khatmas_list'),
         }
       };
@@ -325,12 +318,6 @@ export const QuranSettingsModal: React.FC = () => {
   const jumpToView = (view: 'index' | 'reader' | 'tafsir' | 'info' | 'memorize' | 'stats') => {
     setCurrentView(view);
     setShowSettingsModal(false);
-  };
-
-  const toggleTranslation = () => {
-    const nextVal = !showTranslation;
-    setShowTranslation(nextVal);
-    localStorage.setItem('quran_show_translation', nextVal.toString());
   };
 
   if (!showSettingsModal) return null;
@@ -403,206 +390,44 @@ export const QuranSettingsModal: React.FC = () => {
           {/* Tab Content Area */}
           <div className="p-4 space-y-4 overflow-y-auto flex-1 custom-scrollbar">
 
-            {/* TAB 1: QUICK ACCESS HUB */}
-            {activeTab === 'quick_access' && (
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-3.5">
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-xs font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
-                    <Compass size={16} className="text-[var(--color-primary)] animate-pulse" />
-                    انتقال سريع ومباشر لأقسام المصحف:
-                  </span>
-                  <span className="text-[10px] text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded-full font-medium">نقرة واحدة للانتقال</span>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  {/* Card 1: Reader */}
-                  <button
-                    onClick={() => jumpToView('reader')}
-                    className="p-3 rounded-2xl bg-gradient-to-br from-emerald-50/80 to-teal-50/30 dark:from-emerald-950/40 dark:to-teal-950/20 border border-emerald-200/90 dark:border-emerald-800/60 hover:border-emerald-500 hover:shadow-md transition-all text-right group flex items-center gap-2.5 relative overflow-hidden"
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform">
-                      <BookOpen size={18} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h5 className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white leading-tight">قراءة المصحف</h5>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5">صفحات وآيات</p>
-                    </div>
-                  </button>
-
-                  {/* Card 2: Index */}
-                  <button
-                    onClick={() => jumpToView('index')}
-                    className="p-3 rounded-2xl bg-gradient-to-br from-blue-50/80 to-indigo-50/30 dark:from-blue-950/40 dark:to-indigo-950/20 border border-blue-200/90 dark:border-blue-800/60 hover:border-blue-500 hover:shadow-md transition-all text-right group flex items-center gap-2.5 relative overflow-hidden"
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform">
-                      <Layers size={18} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h5 className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white leading-tight">فهرس السور</h5>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5">سور وأجزاء</p>
-                    </div>
-                  </button>
-
-                  {/* Card 3: Tafsir */}
-                  <button
-                    onClick={() => jumpToView('tafsir')}
-                    className="p-3 rounded-2xl bg-gradient-to-br from-rose-50/80 to-pink-50/30 dark:from-rose-950/40 dark:to-pink-950/20 border border-rose-200/90 dark:border-rose-800/60 hover:border-rose-500 hover:shadow-md transition-all text-right group flex items-center gap-2.5 relative overflow-hidden"
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-rose-500 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform">
-                      <Heart size={18} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h5 className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white leading-tight">التفسير والتدبر</h5>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5">معاني الآيات</p>
-                    </div>
-                  </button>
-
-                  {/* Card 4: Audio Recitation */}
-                  <button
-                    onClick={() => jumpToView('tafsir')}
-                    className="p-3 rounded-2xl bg-gradient-to-br from-cyan-50/80 to-sky-50/30 dark:from-cyan-950/40 dark:to-sky-950/20 border border-cyan-200/90 dark:border-cyan-800/60 hover:border-cyan-500 hover:shadow-md transition-all text-right group flex items-center gap-2.5 relative overflow-hidden"
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-cyan-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform">
-                      <Volume2 size={18} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h5 className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white leading-tight">التلاوة والقراء</h5>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5">أصوات وإعدادات</p>
-                    </div>
-                  </button>
-
-                  {/* Card 5: Customization */}
-                  <button
-                    onClick={() => setActiveTab('display')}
-                    className="p-3 rounded-2xl bg-gradient-to-br from-violet-50/80 to-purple-50/30 dark:from-violet-950/40 dark:to-purple-950/20 border border-violet-200/90 dark:border-violet-800/60 hover:border-violet-500 hover:shadow-md transition-all text-right group flex items-center gap-2.5 relative overflow-hidden"
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform">
-                      <Palette size={18} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h5 className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white leading-tight">تخصيص العرض</h5>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5">الخطوط والطبعة</p>
-                    </div>
-                  </button>
-
-                  {/* Card 6: Memorization */}
-                  <button
-                    onClick={() => jumpToView('memorize')}
-                    className="p-3 rounded-2xl bg-gradient-to-br from-amber-50/80 to-orange-50/30 dark:from-amber-950/40 dark:to-orange-950/20 border border-amber-200/90 dark:border-amber-800/60 hover:border-amber-500 hover:shadow-md transition-all text-right group flex items-center gap-2.5 relative overflow-hidden"
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform">
-                      <Target size={18} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h5 className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white leading-tight">تسميع وحفظ</h5>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5">اختبار وتكرار</p>
-                    </div>
-                  </button>
-
-                  {/* Card 7: Statistics */}
-                  <button
-                    onClick={() => jumpToView('stats')}
-                    className="p-3 rounded-2xl bg-gradient-to-br from-fuchsia-50/80 to-pink-50/30 dark:from-fuchsia-950/40 dark:to-pink-950/20 border border-fuchsia-200/90 dark:border-fuchsia-800/60 hover:border-fuchsia-500 hover:shadow-md transition-all text-right group flex items-center gap-2.5 relative overflow-hidden"
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-fuchsia-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform">
-                      <BarChart2 size={18} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h5 className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white leading-tight">متابعة الختمة</h5>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5">سجل الورد</p>
-                    </div>
-                  </button>
-
-                  {/* Card 8: Surah Info */}
-                  <button
-                    onClick={() => jumpToView('info')}
-                    className="p-3 rounded-2xl bg-gradient-to-br from-teal-50/80 to-emerald-50/30 dark:from-teal-950/40 dark:to-emerald-950/20 border border-teal-200/90 dark:border-teal-800/60 hover:border-teal-500 hover:shadow-md transition-all text-right group flex items-center gap-2.5 relative overflow-hidden"
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform">
-                      <Info size={18} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h5 className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white leading-tight">معلومات السورة</h5>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5">فضائل وأسباب</p>
-                    </div>
-                  </button>
-
-                  {/* Card 9: Sync & Offline */}
-                  <button
-                    onClick={() => setActiveTab('sync')}
-                    className="p-3 rounded-2xl bg-gradient-to-br from-sky-50/80 to-blue-50/30 dark:from-sky-950/40 dark:to-blue-950/20 border border-sky-200/90 dark:border-sky-800/60 hover:border-sky-500 hover:shadow-md transition-all text-right group flex items-center gap-2.5 relative overflow-hidden"
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform">
-                      <RefreshCw size={18} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <h5 className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white leading-tight">المزامنة أوفلاين</h5>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight mt-0.5">حفظ وتحميل</p>
-                    </div>
-                  </button>
-                </div>
-              </motion.div>
-            )}
-
-            {/* TAB 2: DISPLAY & MUSHAF */}
+            {/* TAB 1: DISPLAY & MUSHAF */}
             {activeTab === 'display' && (
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-3.5">
-                {/* Jump to Page & Reading Mode Row */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {/* Jump to Page */}
-                  <div className="bg-gray-50/80 dark:bg-gray-800/50 p-2.5 rounded-xl border border-gray-100 dark:border-gray-800 flex items-center justify-between">
-                    <div className="flex items-center gap-1.5">
-                      <Hash size={15} className="text-[var(--color-primary)]" />
-                      <span className="text-xs font-bold text-gray-800 dark:text-gray-200">الانتقال لصفحة:</span>
-                    </div>
-
-                    <div className="flex items-center gap-1">
-                      <button
-                        onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
-                        className="w-7 h-7 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-700 dark:text-gray-300 hover:bg-gray-100 text-xs"
-                      >
-                        <ChevronRight size={14} />
-                      </button>
-
-                      <input
-                        type="number"
-                        min={1}
-                        max={604}
-                        value={currentPage}
-                        onChange={(e) => {
-                          const page = Math.max(1, Math.min(604, Number(e.target.value)));
-                          setCurrentPage(page);
-                        }}
-                        className="w-14 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg py-0.5 px-1 text-center text-xs font-bold text-[var(--color-primary-dark)] dark:text-emerald-300 outline-none"
-                      />
-
-                      <button
-                        onClick={() => setCurrentPage(Math.min(604, currentPage + 1))}
-                        className="w-7 h-7 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-700 dark:text-gray-300 hover:bg-gray-100 text-xs"
-                      >
-                        <ChevronLeft size={14} />
-                      </button>
-                    </div>
+                {/* Jump to Page */}
+                <div className="bg-gray-50/80 dark:bg-gray-800/50 p-3 rounded-xl border border-gray-100 dark:border-gray-800 flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <Hash size={15} className="text-[var(--color-primary)]" />
+                    <span className="text-xs font-bold text-gray-800 dark:text-gray-200">الانتقال المباشر لصفحة في المصحف:</span>
                   </div>
 
-                  {/* Reading Mode Toggle */}
-                  <div className="bg-gray-50/80 dark:bg-gray-800/50 p-2.5 rounded-xl border border-gray-100 dark:border-gray-800 flex items-center justify-between">
-                    <span className="text-xs font-bold text-gray-800 dark:text-gray-200">نمط العرض:</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => setCurrentPage(Math.max(1, currentPage - 1))}
+                      className="w-8 h-8 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-700 dark:text-gray-300 hover:bg-gray-100 text-xs cursor-pointer"
+                      aria-label="الصفحة السابقة"
+                    >
+                      <ChevronRight size={14} />
+                    </button>
 
-                    <div className="flex items-center gap-1 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 p-0.5 rounded-lg">
-                      <button
-                        onClick={() => setReadingMode('page')}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all ${readingMode === 'page' ? 'bg-[var(--color-primary)] text-white' : 'text-gray-500'}`}
-                      >
-                        صفحة كاملة
-                      </button>
-                      <button
-                        onClick={() => setReadingMode('scroll')}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all ${readingMode === 'scroll' ? 'bg-[var(--color-primary)] text-white' : 'text-gray-500'}`}
-                      >
-                        تمرير مستمر
-                      </button>
-                    </div>
+                    <input
+                      type="number"
+                      min={1}
+                      max={604}
+                      value={currentPage}
+                      onChange={(e) => {
+                        const page = Math.max(1, Math.min(604, Number(e.target.value) || 1));
+                        setCurrentPage(page);
+                      }}
+                      className="w-16 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg py-1 px-1.5 text-center text-xs font-bold text-[var(--color-primary-dark)] dark:text-emerald-300 outline-none tabular-nums"
+                    />
+
+                    <button
+                      onClick={() => setCurrentPage(Math.min(604, currentPage + 1))}
+                      className="w-8 h-8 rounded-lg bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-700 dark:text-gray-300 hover:bg-gray-100 text-xs cursor-pointer"
+                      aria-label="الصفحة التالية"
+                    >
+                      <ChevronLeft size={14} />
+                    </button>
                   </div>
                 </div>
 
@@ -681,20 +506,6 @@ export const QuranSettingsModal: React.FC = () => {
                       ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَٰلَمِينَ ﴿٢﴾
                     </span>
                   </div>
-                </div>
-
-                {/* Translation Toggle */}
-                <div className="bg-gray-50/80 dark:bg-gray-800/50 p-3 rounded-xl border border-gray-100 dark:border-gray-800 flex items-center justify-between">
-                  <div>
-                    <span className="text-xs font-bold text-gray-800 dark:text-gray-200 block">إظهار الترجمة الإنجليزية</span>
-                    <span className="text-[10px] text-gray-400">عرض الترجمة تحت كل آية</span>
-                  </div>
-                  <button
-                    onClick={toggleTranslation}
-                    className={`w-10 h-5 rounded-full transition-colors relative p-0.5 ${showTranslation ? 'bg-[var(--color-primary)]' : 'bg-gray-300 dark:bg-gray-700'}`}
-                  >
-                    <div className={`w-4 h-4 rounded-full bg-white transition-transform ${showTranslation ? 'translate-x-0' : '-translate-x-5'}`} />
-                  </button>
                 </div>
 
                 {/* Reciter Picker in Quran Settings */}

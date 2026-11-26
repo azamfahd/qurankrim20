@@ -1,10 +1,9 @@
 import React from 'react';
 import { X, Bookmark as BookmarkIcon, Trash2, Calendar, Play, Pause, Copy, Share2, WifiOff, BookOpen } from 'lucide-react';
 import { Bookmark } from '../types';
-import { getQuranAudioUrl, normalizeReciterId, getReciterName } from '../utils/quranAudio';
-import { AudioCacheService } from '../quran-platform/services/audioCacheService';
+import { normalizeReciterId } from '../utils/quranAudio';
+import { playSurahAyahSegment, AyahSegmentPlaybackHandle } from '../quran-platform/services/surahSegmentAudio';
 import { motion, AnimatePresence } from 'framer-motion';
-import { AudioPoolManager } from '../services/audioPoolManager';
 
 interface BookmarksModalProps {
   isOpen: boolean;
@@ -28,7 +27,7 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
   onOpenQuran
 }) => {
   const [playingId, setPlayingId] = React.useState<string | null>(null);
-  const audioRef = React.useRef<HTMLAudioElement | null>(null);
+  const segmentHandleRef = React.useRef<AyahSegmentPlaybackHandle | null>(null);
   const [currentReciter, setCurrentReciter] = React.useState<string>(() => {
     return reciter || localStorage.getItem('quran_reciter') || 'ar.faresabbad';
   });
@@ -53,113 +52,61 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
   const activeReciter = normalizeReciterId(currentReciter);
 
   React.useEffect(() => {
+    if (!isOpen && segmentHandleRef.current) {
+      segmentHandleRef.current.stop();
+      segmentHandleRef.current = null;
+      setPlayingId(null);
+    }
     return () => {
-      if (audioRef.current) {
-        AudioPoolManager.release(audioRef.current);
-        audioRef.current = null;
+      if (segmentHandleRef.current) {
+        segmentHandleRef.current.stop();
+        segmentHandleRef.current = null;
       }
     };
-  }, []);
+  }, [isOpen]);
 
-  const toggleAudio = async (bookmark: Bookmark) => {
+  const toggleAudio = (bookmark: Bookmark) => {
     if (!isOnline) {
       onShowToast("عذراً، التشغيل الصوتي يتطلب اتصالاً بالإنترنت.", 'info');
       return;
     }
 
     if (playingId === bookmark.id) {
-      if (audioRef.current) {
-        AudioPoolManager.release(audioRef.current);
-        audioRef.current = null;
+      if (segmentHandleRef.current) {
+        segmentHandleRef.current.stop();
+        segmentHandleRef.current = null;
       }
       setPlayingId(null);
-    } else {
-      if (audioRef.current) {
-        AudioPoolManager.release(audioRef.current);
-        audioRef.current = null;
-      }
-      
-      const fetchAudioUrl = async (reciterId: string, surah?: number, ayah?: number, useFallback: boolean = false): Promise<string | null> => {
-        if (!useFallback) {
-          return getQuranAudioUrl(reciterId, bookmark.verse.number, surah, ayah);
-        } else {
-          try {
-            if (surah && ayah) {
-              const response = await fetch(`https://api.alquran.cloud/v1/ayah/${surah}:${ayah}/${reciterId}`);
-              const result = await response.json();
-              if (result.code === 200 && result.data?.audio) {
-                return result.data.audio;
-              }
-            }
-          } catch (e) {
-            console.warn("Failed to fetch audio from fallback API:", e);
-          }
-        }
-        return null;
-      };
-
-      const playWithUrl = async (url: string, isRetry: boolean = false) => {
-        const resolvedSrc = await AudioCacheService.getAudioSource(url);
-        const audio = AudioPoolManager.acquire();
-        audio.src = resolvedSrc;
-        audioRef.current = audio;
-        
-        audio.onended = () => {
-          setPlayingId(null);
-          AudioPoolManager.release(audio);
-          if (audioRef.current === audio) {
-            audioRef.current = null;
-          }
-        };
-        audio.onerror = async () => {
-          console.warn("Audio error for URL:", url);
-          AudioPoolManager.release(audio);
-          if (audioRef.current === audio) {
-            audioRef.current = null;
-          }
-          if (!isRetry) {
-            const fallbackUrl = await fetchAudioUrl(activeReciter, bookmark.verse.surahNumber, bookmark.verse.ayahNumber, true);
-            if (fallbackUrl && fallbackUrl !== url) {
-              console.log("Retrying with fallback URL:", fallbackUrl);
-              playWithUrl(fallbackUrl, true);
-              return;
-            }
-          }
-          setPlayingId(null);
-          onShowToast("عذراً، فشل تحميل التلاوة. قد يكون الرابط غير متاح حالياً.", 'error');
-        };
-
-        try {
-          await audio.play();
-          setPlayingId(bookmark.id);
-        } catch (e: any) {
-          if (e?.name === 'AbortError' || e?.message?.includes('interrupted')) {
-            return;
-          }
-          console.warn("Audio play notice:", e.message || e);
-          AudioPoolManager.release(audio);
-          if (audioRef.current === audio) {
-            audioRef.current = null;
-          }
-          if (!isRetry) {
-            const fallbackUrl = await fetchAudioUrl(activeReciter, bookmark.verse.surahNumber, bookmark.verse.ayahNumber, true);
-            if (fallbackUrl && fallbackUrl !== url) {
-              playWithUrl(fallbackUrl, true);
-              return;
-            }
-          }
-          setPlayingId(null);
-        }
-      };
-
-      const initialUrl = await fetchAudioUrl(activeReciter, bookmark.verse.surahNumber, bookmark.verse.ayahNumber);
-      if (!initialUrl) {
-        onShowToast("عذراً، لم نتمكن من العثور على رابط التلاوة لهذا القارئ.", 'error');
-        return;
-      }
-      
-      await playWithUrl(initialUrl);
+      return;
     }
+
+    if (segmentHandleRef.current) {
+      segmentHandleRef.current.stop();
+      segmentHandleRef.current = null;
+    }
+
+    const surahNum = bookmark.verse.surahNumber;
+    const ayahNum = bookmark.verse.ayahNumber;
+    if (!surahNum || !ayahNum) {
+      onShowToast("عذراً، لم نتمكن من العثور على رابط التلاوة لهذا القارئ.", 'error');
+      return;
+    }
+
+    setPlayingId(bookmark.id);
+    segmentHandleRef.current = playSurahAyahSegment({
+      surahNumber: surahNum,
+      ayahNumber: ayahNum,
+      reciterId: activeReciter,
+      onEnded: () => {
+        segmentHandleRef.current = null;
+        setPlayingId(null);
+      },
+      onError: (msg) => {
+        segmentHandleRef.current = null;
+        setPlayingId(null);
+        onShowToast(msg || "عذراً، فشل تحميل التلاوة. قد يكون الرابط غير متاح حالياً.", 'error');
+      }
+    });
   };
 
   const handleCopy = (bookmark: Bookmark) => {

@@ -100,10 +100,14 @@ export class AppUpdateService {
     for (const endpoint of this.VERSION_ENDPOINTS) {
       try {
         const url = endpoint.includes('?') ? `${endpoint}&${cacheBuster}` : `${endpoint}?${cacheBuster}`;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 2500);
         const res = await fetch(url, {
           cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' }
+          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' },
+          signal: controller.signal
         });
+        clearTimeout(timeoutId);
         if (res.ok) {
           const data: any = await res.json();
           if (data && data.version) {
@@ -245,7 +249,13 @@ export class AppUpdateService {
       const domainsToTry = [PUBLISHED_DOMAIN_URL, FALLBACK_DOMAIN_URL];
       for (const domain of domainsToTry) {
         try {
-          const manifestRes = await fetch(`${domain}/build-assets.json?t=${Date.now()}`, { cache: 'no-store' });
+          const manifestController = new AbortController();
+          const manifestTimeout = setTimeout(() => manifestController.abort(), 4000);
+          const manifestRes = await fetch(`${domain}/build-assets.json?t=${Date.now()}`, {
+            cache: 'no-store',
+            signal: manifestController.signal
+          });
+          clearTimeout(manifestTimeout);
           if (manifestRes.ok) {
             const assets = await manifestRes.json();
             if (Array.isArray(assets) && assets.length > 0) {
@@ -256,7 +266,10 @@ export class AppUpdateService {
                 criticalAssets.map(async (assetUrl) => {
                   try {
                     const resolvedUrl = assetUrl.startsWith('http') ? assetUrl : `${domain}${assetUrl.startsWith('/') ? '' : '/'}${assetUrl}`;
-                    await fetch(resolvedUrl, { cache: 'no-cache' });
+                    const assetController = new AbortController();
+                    const assetTimeout = setTimeout(() => assetController.abort(), 4000);
+                    await fetch(resolvedUrl, { cache: 'no-cache', signal: assetController.signal });
+                    clearTimeout(assetTimeout);
                     loaded++;
                     const pct = 40 + Math.floor((loaded / criticalAssets.length) * 35);
                     onProgress?.(pct, `تحديث الملفات البرمجية (${loaded}/${criticalAssets.length})...`);

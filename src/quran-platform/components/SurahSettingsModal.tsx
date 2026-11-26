@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   X, BookOpen, Sparkles, MapPin, Hash, ShieldCheck, Compass, HeartHandshake, 
@@ -9,8 +9,9 @@ import {
 import { useQuranContext } from '../store/QuranContext';
 import { getSurahMetaData, SurahMetaDetails } from '../data/surahMetaData';
 import { QuranDataService } from '../services/QuranDataService';
-import { AudioCacheService, CacheProgress } from '../services/audioCacheService';
-import { QURAN_RECITERS, normalizeReciterId } from '../../utils/quranAudio';
+import { AudioCacheService, FullSurahDownloadProgress, FullSurahOfflineStatus } from '../services/audioCacheService';
+import { QURAN_RECITERS, normalizeReciterId, isSurahAvailableForReciter } from '../../utils/quranAudio';
+import { DownloadManager } from '../../services/DownloadManager';
 import { getCleanSurahName } from './AyahMarker';
 
 export type SurahTab = 'info' | 'audio' | 'tafsir' | 'memorize' | 'ayahs';
@@ -28,8 +29,10 @@ export const SurahSettingsModal: React.FC = () => {
     setReciter,
     isAudioPlaying,
     setIsAudioPlaying,
-    playingAyahNumber,
-    setPlayingAyahNumber,
+    currentSurah,
+    startAudioPlayback,
+    setRangeStart,
+    setRangeEnd,
     playbackRate,
     setPlaybackRate,
     verseDelay,
@@ -47,14 +50,12 @@ export const SurahSettingsModal: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [searchReciter, setSearchReciter] = useState<string>('');
   
-  // Audio Download / Cache Status for this Surah
-  const [audioDownloadStatus, setAudioDownloadStatus] = useState<{ isDownloaded: boolean; downloadedCount: number }>({
+  // Unified Single Full-Surah Offline Audio Status
+  const [fullSurahOfflineStatus, setFullSurahOfflineStatus] = useState<FullSurahOfflineStatus>({
     isDownloaded: false,
-    downloadedCount: 0
+    sizeBytes: 0
   });
-  const [downloadProgress, setDownloadProgress] = useState<CacheProgress | null>(null);
-  const [isDownloading, setIsDownloading] = useState(false);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const [fullSurahProgress, setFullSurahProgress] = useState<FullSurahDownloadProgress | null>(null);
 
   // Check and load Surah data
   useEffect(() => {
@@ -72,23 +73,29 @@ export const SurahSettingsModal: React.FC = () => {
   useEffect(() => {
     let isMounted = true;
     const checkAudioStatus = async () => {
-      if (showSurahSettingsModal && surahSettingsNumber && surahData?.ayahs) {
-        const status = await AudioCacheService.getSurahDownloadStatus(
-          surahSettingsNumber,
-          surahData.ayahs.length,
-          reciter,
-          surahData.ayahs
-        );
+      if (showSurahSettingsModal && surahSettingsNumber) {
+        const fullStatus = await AudioCacheService.getFullSurahOfflineStatus(reciter, surahSettingsNumber);
         if (isMounted) {
-          setAudioDownloadStatus(status);
+          setFullSurahOfflineStatus(fullStatus);
         }
       }
     };
     checkAudioStatus();
+
+    const handleFullSurahCacheEvent = () => {
+      if (showSurahSettingsModal && surahSettingsNumber) {
+        AudioCacheService.getFullSurahOfflineStatus(reciter, surahSettingsNumber).then((s) => {
+          if (isMounted) setFullSurahOfflineStatus(s);
+        });
+      }
+    };
+    window.addEventListener('quran_full_surah_cache_changed', handleFullSurahCacheEvent);
+
     return () => {
       isMounted = false;
+      window.removeEventListener('quran_full_surah_cache_changed', handleFullSurahCacheEvent);
     };
-  }, [showSurahSettingsModal, surahSettingsNumber, reciter, surahData]);
+  }, [showSurahSettingsModal, surahSettingsNumber, reciter]);
 
   if (!showSurahSettingsModal || !surahSettingsNumber) return null;
 
@@ -121,58 +128,71 @@ export const SurahSettingsModal: React.FC = () => {
     }
   };
 
+  const surahAvailableForCurrentReciter = isSurahAvailableForReciter(reciter, surahNum);
+
   const handleTogglePlaySurah = () => {
-    setCurrentSurah(surahNum);
-    if (isAudioPlaying) {
+    if (!surahAvailableForCurrentReciter) {
+      window.dispatchEvent(new CustomEvent('show_toast', {
+        detail: {
+          message: `سورة ${cleanName} غير متوفرة حالياً في مصحف القارئ ${currentReciterObj.name}.`,
+          type: 'error'
+        }
+      }));
+      return;
+    }
+    if (isAudioPlaying && currentSurah === surahNum) {
       setIsAudioPlaying(false);
     } else {
-      setPlayingAyahNumber(1);
-      setCurrentAyah(1);
-      setIsAudioPlaying(true);
+      startAudioPlayback(surahNum, 1, { fromSurahStart: true, preserveRepeat: true });
     }
   };
 
-  const handleStartDownloadAudio = async () => {
-    if (!surahData?.ayahs || isDownloading) return;
-    setIsDownloading(true);
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-
-    try {
-      await AudioCacheService.downloadSurah(
-        surahNum,
-        reciter,
-        surahData.ayahs,
-        (progress) => {
-          setDownloadProgress(progress);
-        },
-        controller.signal
-      );
-      // Refresh status
-      const status = await AudioCacheService.getSurahDownloadStatus(
-        surahNum,
-        surahData.ayahs.length,
-        reciter,
-        surahData.ayahs
-      );
-      setAudioDownloadStatus(status);
-    } catch (e) {
-      console.error('Download error:', e);
-    } finally {
-      setIsDownloading(false);
-      abortControllerRef.current = null;
+  const handleDownloadFullSurahOffline = () => {
+    if (!surahAvailableForCurrentReciter) {
+      window.dispatchEvent(new CustomEvent('show_toast', {
+        detail: {
+          message: `سورة ${cleanName} غير متوفرة للتحميل بصوت ${currentReciterObj.name}.`,
+          type: 'error'
+        }
+      }));
+      return;
     }
+    const taskId = `quran-full-surah-${surahNum}-${reciter}`;
+    DownloadManager.addTask({
+      id: taskId,
+      title: `ملف سورة ${cleanName} الكامل - ${currentReciterObj.name}`,
+      type: 'quran-full-surah',
+      payload: { surahNumber: surahNum, reciterId: reciter },
+      totalItems: 100,
+      execute: async (task, signal) => {
+        await AudioCacheService.downloadFullSurahFile(
+          surahNum,
+          reciter,
+          (prog) => {
+            DownloadManager.updateProgress(task.id, prog.percentage, 100, prog.percentage);
+            setFullSurahProgress(prog);
+            if (prog.status === 'completed' || prog.status === 'error') {
+              AudioCacheService.getFullSurahOfflineStatus(reciter, surahNum).then(setFullSurahOfflineStatus);
+              setTimeout(() => setFullSurahProgress(null), 4000);
+            }
+          },
+          signal
+        );
+      }
+    });
   };
 
-  const handleDeleteAudioCache = async () => {
-    if (!surahData?.ayahs) return;
-    await AudioCacheService.deleteSurahCache(reciter, surahData.ayahs, surahNum);
-    setAudioDownloadStatus({ isDownloaded: false, downloadedCount: 0 });
-    setDownloadProgress(null);
+  const handleCancelFullSurahDownload = () => {
+    DownloadManager.cancelTask(`quran-full-surah-${surahNum}-${reciter}`);
+    setFullSurahProgress(null);
+  };
+
+  const handleDeleteFullSurahOffline = async () => {
+    await AudioCacheService.deleteFullSurahOffline(reciter, surahNum);
+    setFullSurahOfflineStatus({ isDownloaded: false, sizeBytes: 0 });
   };
 
   const handleJumpToAyah = (ayahNum: number) => {
-    setPlayingAyahNumber(null);
     setSurahAndAyah(surahNum, ayahNum);
     setCurrentView('reader');
     setShowSurahSettingsModal(false);
@@ -180,14 +200,12 @@ export const SurahSettingsModal: React.FC = () => {
 
   const handleOpenMemorize = () => {
     setCurrentSurah(surahNum);
-    setPlayingAyahNumber(null);
     setCurrentView('memorize');
     setShowSurahSettingsModal(false);
   };
 
   const handleOpenTafsir = () => {
     setCurrentSurah(surahNum);
-    setPlayingAyahNumber(null);
     setCurrentView('tafsir');
     setShowSurahSettingsModal(false);
   };
@@ -349,14 +367,14 @@ export const SurahSettingsModal: React.FC = () => {
                     <button
                       onClick={handleTogglePlaySurah}
                       className="w-11 h-11 rounded-2xl bg-teal-400 hover:bg-teal-300 text-teal-950 flex items-center justify-center shadow-lg transition-transform active:scale-95 shrink-0 font-bold cursor-pointer"
-                      title={isAudioPlaying ? 'إيقاف التلاوة' : 'تشغيل تلاوة السورة'}
+                      title={isAudioPlaying && currentSurah === surahNum ? 'إيقاف التلاوة' : 'تشغيل تلاوة السورة كاملة من البداية'}
                     >
-                      {isAudioPlaying ? <Pause size={20} /> : <Play size={20} className="mr-0.5" />}
+                      {isAudioPlaying && currentSurah === surahNum ? <Pause size={20} /> : <Play size={20} className="mr-0.5" />}
                     </button>
                     <div className="min-w-0">
                       <h4 className="text-xs sm:text-sm font-bold flex items-center gap-1.5">
                         <span>تلاوة سورة {cleanName}</span>
-                        {isAudioPlaying && (
+                        {isAudioPlaying && currentSurah === surahNum && (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-teal-400/20 text-teal-300 text-[10px] font-medium border border-teal-400/30">
                             <span className="w-1.5 h-1.5 rounded-full bg-teal-400 animate-ping"></span>
                             جاري التلاوة الآن
@@ -371,7 +389,6 @@ export const SurahSettingsModal: React.FC = () => {
 
                   <button
                     onClick={() => {
-                      setPlayingAyahNumber(null);
                       setCurrentSurah(surahNum);
                       setCurrentView('reader');
                       setShowSurahSettingsModal(false);
@@ -410,6 +427,7 @@ export const SurahSettingsModal: React.FC = () => {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-52 overflow-y-auto custom-scrollbar p-0.5">
                     {filteredReciters.map((r) => {
                       const isSelected = normalizeReciterId(reciter) === normalizeReciterId(r.id);
+                      const isSurahAvail = !r.partialSurahs || r.partialSurahs.includes(surahNum);
                       return (
                         <button
                           key={r.id}
@@ -417,11 +435,20 @@ export const SurahSettingsModal: React.FC = () => {
                           className={`p-2.5 rounded-xl border text-right transition-all flex items-center justify-between cursor-pointer ${
                             isSelected 
                               ? 'bg-teal-50 dark:bg-teal-950/50 border-teal-500 text-teal-900 dark:text-teal-200 font-black shadow-xs ring-1 ring-teal-500/30'
-                              : 'bg-white dark:bg-gray-900/80 border-gray-200/80 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100/80 dark:hover:bg-gray-800'
+                              : isSurahAvail
+                                ? 'bg-white dark:bg-gray-900/80 border-gray-200/80 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100/80 dark:hover:bg-gray-800'
+                                : 'bg-gray-50 dark:bg-gray-900/40 border-gray-200/50 dark:border-gray-800 text-gray-400 dark:text-gray-500'
                           }`}
                         >
                           <div className="min-w-0 pr-1">
-                            <span className="block text-xs truncate">{r.name}</span>
+                            <span className="flex items-center gap-1.5 text-xs truncate">
+                              <span className="truncate">{r.name}</span>
+                              {!isSurahAvail && (
+                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 shrink-0 font-bold">
+                                  سورة غير متاحة
+                                </span>
+                              )}
+                            </span>
                             <span className="text-[10px] text-gray-400 dark:text-gray-500 font-normal block truncate">{r.desc || r.sub}</span>
                           </div>
                           {isSelected && <CheckCircle2 size={16} className="text-teal-600 dark:text-teal-400 shrink-0" />}
@@ -464,7 +491,7 @@ export const SurahSettingsModal: React.FC = () => {
                       <button
                         onClick={() => {
                           setRepeatMode('ayah');
-                          if (repeatTimes < 2) setRepeatTimes(3);
+                          if (repeatTimes === 1) setRepeatTimes(3);
                         }}
                         className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                           repeatMode === 'ayah'
@@ -476,8 +503,10 @@ export const SurahSettingsModal: React.FC = () => {
                       </button>
                       <button
                         onClick={() => {
+                          setRangeStart(1);
+                          setRangeEnd(numberOfAyahs);
                           setRepeatMode('range');
-                          if (repeatTimes < 2) setRepeatTimes(3);
+                          if (repeatTimes === 1) setRepeatTimes(3);
                         }}
                         className={`py-2 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                           repeatMode === 'range'
@@ -492,17 +521,17 @@ export const SurahSettingsModal: React.FC = () => {
                     {repeatMode !== 'none' && (
                       <div className="flex items-center gap-1.5 pt-1.5 overflow-x-auto no-scrollbar">
                         <span className="text-[11px] text-gray-500 shrink-0">عدد المرات:</span>
-                        {[2, 3, 5, 10, 20].map((times) => (
+                        {[2, 3, 5, 10, 0].map((times) => (
                           <button
                             key={times}
                             onClick={() => setRepeatTimes(times)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                            className={`px-2.5 py-1 rounded-lg text-xs font-bold border cursor-pointer shrink-0 ${
                               repeatTimes === times
                                 ? 'bg-amber-600 text-white border-amber-600'
                                 : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300'
                             }`}
                           >
-                            {times} مرات
+                            {times === 0 ? '∞ دائم' : `${times} مرات`}
                           </button>
                         ))}
                       </div>
@@ -556,7 +585,7 @@ export const SurahSettingsModal: React.FC = () => {
                     <div>
                       <span className="text-xs font-bold text-gray-700 dark:text-gray-300 flex items-center gap-1 mb-1.5">
                         <Clock size={14} className="text-teal-600" />
-                        <span>الفاصل الزمني بين الآيات:</span>
+                        <span>الفاصل الزمني عند التكرار:</span>
                       </span>
                       <div className="flex items-center gap-1.5">
                         {[0, 1, 2, 3].map((delay) => (
@@ -577,78 +606,91 @@ export const SurahSettingsModal: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 4. Offline Audio Cache for This Surah */}
-                <div className="bg-gray-50/80 dark:bg-gray-800/40 p-4 rounded-2xl border border-gray-200/80 dark:border-gray-700/80 space-y-3">
-                  <div className="flex items-center justify-between">
+                {/* 4. Unified Single Full-Surah Offline Audio Download */}
+                <div className="bg-emerald-50/50 dark:bg-emerald-950/15 p-4 rounded-2xl border border-emerald-200/70 dark:border-emerald-800/40 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
                     <div>
                       <h5 className="font-bold text-xs sm:text-sm text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
                         <Download size={16} className="text-emerald-600" />
-                        <span>تحميل تلاوة سورة {cleanName} للاستماع أوفلاين:</span>
+                        <span>تحميل سورة {cleanName} للاستماع أوفلاين (ملف واحد كامل):</span>
                       </h5>
                       <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
                         بصوت: {currentReciterObj.name} ({numberOfAyahs} آية)
                       </p>
                     </div>
 
-                    {audioDownloadStatus.isDownloaded ? (
+                    {fullSurahOfflineStatus.isDownloaded ? (
                       <span className="px-2.5 py-1 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300/60 text-xs font-bold flex items-center gap-1 shrink-0">
                         <Check size={14} />
-                        محملة كاملة
+                        محملة كاملة ({(fullSurahOfflineStatus.sizeBytes / (1024 * 1024)).toFixed(1)} م.ب)
                       </span>
                     ) : (
-                      <span className="text-[11px] text-gray-400">
-                        {audioDownloadStatus.downloadedCount > 0 
-                          ? `${audioDownloadStatus.downloadedCount} من ${numberOfAyahs} آية`
-                          : 'غير محملة بعد'}
-                      </span>
+                      <span className="text-[11px] text-gray-400 shrink-0">غير محملة بعد</span>
                     )}
                   </div>
 
-                  {/* Progress bar if downloading */}
-                  {isDownloading && downloadProgress && (
-                    <div className="space-y-1.5 pt-1">
-                      <div className="flex items-center justify-between text-xs font-bold text-teal-700 dark:text-teal-300">
-                        <span>جاري تحميل التلاوة...</span>
-                        <span>{downloadProgress.percentage}% ({downloadProgress.completed}/{downloadProgress.total})</span>
+                  {fullSurahProgress ? (
+                    <div className="space-y-1.5 pt-0.5">
+                      <div className="flex items-center justify-between text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                        <span className="flex items-center gap-1.5">
+                          <Loader2 size={13} className="animate-spin" />
+                          <span>
+                            {fullSurahProgress.totalBytes > 0
+                              ? `${(fullSurahProgress.loadedBytes / (1024 * 1024)).toFixed(1)} / ${(fullSurahProgress.totalBytes / (1024 * 1024)).toFixed(1)} م.ب`
+                              : `${(fullSurahProgress.loadedBytes / (1024 * 1024)).toFixed(1)} م.ب`}
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span>{fullSurahProgress.percentage}%</span>
+                          {fullSurahProgress.status === 'downloading' && (
+                            <button
+                              type="button"
+                              onClick={handleCancelFullSurahDownload}
+                              className="text-[11px] px-2 py-0.5 rounded-lg bg-red-500/10 text-red-600 hover:bg-red-500/20 font-bold cursor-pointer"
+                            >
+                              إلغاء
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="w-full h-2 rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
-                        <div 
-                          className="h-full bg-teal-500 rounded-full transition-all duration-300"
-                          style={{ width: `${downloadProgress.percentage}%` }}
+                        <div
+                          className="h-full bg-emerald-600 rounded-full transition-all duration-200"
+                          style={{ width: `${fullSurahProgress.percentage}%` }}
                         />
                       </div>
+                      {fullSurahProgress.status === 'completed' && (
+                        <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">
+                          تم حفظ سورة {cleanName} كاملة بنجاح وتعمل الآن محلياً دون إنترنت!
+                        </p>
+                      )}
+                      {fullSurahProgress.status === 'error' && (
+                        <p className="text-[11px] text-red-600 dark:text-red-400 font-bold">{fullSurahProgress.error}</p>
+                      )}
                     </div>
+                  ) : !surahAvailableForCurrentReciter ? (
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/40 text-amber-800 dark:text-amber-200 text-xs font-medium text-center">
+                      سورة {cleanName} غير متوفرة حالياً في مصحف القارئ {currentReciterObj.name}. يرجى اختيار سورة من السور المتوفرة له أو تبديل القارئ.
+                    </div>
+                  ) : !fullSurahOfflineStatus.isDownloaded ? (
+                    <button
+                      type="button"
+                      onClick={handleDownloadFullSurahOffline}
+                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-xs cursor-pointer"
+                    >
+                      <Download size={15} />
+                      <span>تحميل سورة {cleanName} كاملة أوفلاين</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleDeleteFullSurahOffline}
+                      className="w-full py-2 px-4 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      <Trash2 size={14} />
+                      <span>حذف ملف السورة المحمل ({(fullSurahOfflineStatus.sizeBytes / (1024 * 1024)).toFixed(1)} م.ب)</span>
+                    </button>
                   )}
-
-                  <div className="flex items-center gap-2 pt-1">
-                    {!audioDownloadStatus.isDownloaded ? (
-                      <button
-                        onClick={handleStartDownloadAudio}
-                        disabled={isDownloading}
-                        className="flex-1 py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-xs disabled:opacity-50 cursor-pointer"
-                      >
-                        {isDownloading ? (
-                          <>
-                            <Loader2 size={16} className="animate-spin" />
-                            <span>جاري تحميل صوت السورة...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Download size={16} />
-                            <span>تحميل صوت سورة {cleanName} أوفلاين</span>
-                          </>
-                        )}
-                      </button>
-                    ) : (
-                      <button
-                        onClick={handleDeleteAudioCache}
-                        className="py-2.5 px-4 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-950/40 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
-                      >
-                        <Trash2 size={15} />
-                        <span>حذف تلاوة السورة لتوفير المساحة</span>
-                      </button>
-                    )}
-                  </div>
                 </div>
 
               </motion.div>
@@ -886,7 +928,6 @@ export const SurahSettingsModal: React.FC = () => {
                   <button
                     onClick={() => {
                       setCurrentSurah(surahNum);
-                      setPlayingAyahNumber(null);
                       setCurrentView('reader');
                       setShowSurahSettingsModal(false);
                     }}
@@ -935,7 +976,6 @@ export const SurahSettingsModal: React.FC = () => {
               onClick={() => {
                 setShowSurahSettingsModal(false);
                 setCurrentSurah(surahNum);
-                setPlayingAyahNumber(null);
                 setCurrentView('reader');
               }}
               className="w-full sm:w-auto px-5 py-2.5 rounded-2xl bg-[var(--color-primary-dark)] text-white hover:bg-opacity-90 transition-all text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-md cursor-pointer"

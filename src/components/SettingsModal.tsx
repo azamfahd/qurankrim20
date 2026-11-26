@@ -5,6 +5,7 @@ import { normalizeReciterId } from '../utils/quranAudio';
 import { motion, AnimatePresence } from 'framer-motion';
 import { SupabaseService, PUBLISHED_WEB_URL } from '../services/supabaseService';
 import { AdminService, OWNER_EMAIL } from '../services/adminService';
+import { AppUpdateService } from '../services/appUpdateService';
 import { BatteryOptimizationGuideModal } from './BatteryOptimizationGuideModal';
 
 interface SettingsModalProps {
@@ -599,7 +600,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <div className="text-center space-y-0.5">
               <p className="text-[10px] text-gray-400 font-bold uppercase tracking-widest">
-                أنيس القلوب - الإصدار 1.1.0
+                أنيس القلوب - الإصدار {AppUpdateService.getCurrentVersion()}
               </p>
               <p className="text-[10px] text-[#043d2e]/60 font-black">
                 إعداد: المهندس/ عزام فهد

@@ -197,9 +197,9 @@ export default defineConfig(({ mode }) => {
                 }
                 return 'vendor-deps';
               }
-              // Bundle all Adhkar, Surahs, Tafsir meta and Islamic knowledge into the core data bundle
-              if (id.includes('src/data/') || id.includes('src/quran-platform/data/')) {
-                return 'bundle-islamic-core-data';
+              // Keep core surah list compact while allowing heavy lazy datasets (quiz, prophets, miracles, adhkar) to stay in their respective lazy modal chunks
+              if (id.includes('src/quran-platform/data/surahsData') || id.includes('src/quran-platform/data/surahMetaData')) {
+                return 'quran-surah-meta';
               }
             }
           }

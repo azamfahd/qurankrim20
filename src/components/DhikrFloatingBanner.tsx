@@ -102,8 +102,8 @@ export const DhikrFloatingBanner: React.FC<DhikrFloatingBannerProps> = ({ onOpen
 
     const settings = DhikrReminderService.getSettings();
     const readingGraceSeconds = Math.max(14, settings.autoDismissSeconds || 16);
-    const stepMs = 100;
-    const totalSteps = (readingGraceSeconds * 1000) / stepMs;
+    const stepMs = 1000;
+    const totalSteps = Math.max(1, Math.round((readingGraceSeconds * 1000) / stepMs));
     let currentStep = 0;
 
     if (autoDismissTimerRef.current) {
@@ -185,9 +185,9 @@ export const DhikrFloatingBanner: React.FC<DhikrFloatingBannerProps> = ({ onOpen
         <motion.div
           key="dhikr-floating-card"
           id="dhikr-floating-card"
-          initial={{ opacity: 0, y: -45, scale: 0.92, filter: 'blur(10px)' }}
-          animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
-          exit={{ opacity: 0, y: -30, scale: 0.95, filter: 'blur(6px)' }}
+          initial={{ opacity: 0, y: -40, scale: 0.94 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -24, scale: 0.96 }}
           transition={{ type: 'spring', damping: 24, stiffness: 280 }}
           onMouseEnter={() => setIsHovered(true)}
           onMouseLeave={() => setIsHovered(false)}
@@ -325,7 +325,7 @@ export const DhikrFloatingBanner: React.FC<DhikrFloatingBannerProps> = ({ onOpen
           {/* Smooth progress bar at the very bottom */}
           <div className="w-full bg-white/5 h-[3px]">
             <div 
-              className={`h-full transition-all ease-linear ${
+              className={`h-full transition-[width] duration-1000 ease-linear ${
                 audioState.isPlaying
                   ? 'bg-amber-400 shadow-[0_0_8px_#fbbf24]'
                   : 'bg-gradient-to-r from-amber-400 via-emerald-400 to-amber-300'

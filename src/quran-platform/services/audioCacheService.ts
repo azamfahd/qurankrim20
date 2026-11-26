@@ -1,269 +1,414 @@
 /**
- * Service to manage offline downloading and caching of Quranic recitation audio
- * using the browser's standard Cache Storage API.
+ * Service to manage offline downloading and persistent IndexedDB storage
+ * of single full-surah Quranic MP3 files, eliminating fragmented per-ayah bloat.
  */
 
-import { getQuranAudioUrl, getAyahLocationFromGlobal } from '../../utils/quranAudio';
+import { getFullSurahAudioUrl, getFullSurahAudioFallbackUrl, normalizeReciterId } from '../../utils/quranAudio';
 import { ResilientDownloader } from '../../services/resilientDownloader';
+import { ResilientIndexedDB, IDBConfig } from '../../services/resilientIndexedDB';
+import { AudioTimingService } from './audioTimingService';
 
-export interface CacheProgress {
-  total: number;
-  completed: number;
+export interface FullSurahDownloadProgress {
+  loadedBytes: number;
+  totalBytes: number;
   percentage: number;
   status: 'idle' | 'downloading' | 'completed' | 'error';
   error?: string;
 }
 
-const CACHE_NAME = 'quran-audio-cache-v1';
+export interface FullSurahOfflineStatus {
+  isDownloaded: boolean;
+  sizeBytes: number;
+  downloadedAt?: number;
+}
+
+interface FullSurahIDBRecord {
+  id: string;
+  surahNumber: number;
+  reciterId: string;
+  blob: Blob;
+  sizeBytes: number;
+  sourceUrl: string;
+  downloadedAt: number;
+}
+
+const LEGACY_AYAH_CACHE_NAME = 'quran-audio-cache-v1';
+const FULL_SURAH_DB_STORE = 'full_surahs';
+const FULL_SURAH_DB_CONFIG: IDBConfig = {
+  dbName: 'QuranFullSurahAudioDB',
+  version: 1,
+  onUpgrade: (db) => {
+    if (!db.objectStoreNames.contains(FULL_SURAH_DB_STORE)) {
+      db.createObjectStore(FULL_SURAH_DB_STORE, { keyPath: 'id' });
+    }
+  }
+};
 
 export class AudioCacheService {
+  private static activeFullSurahObjectUrl: { key: string; objectUrl: string } | null = null;
+  private static legacyCachePurged = false;
+
   /**
-   * Check if a specific audio URL is cached
+   * Automatically remove legacy per-ayah Cache Storage to free device storage and memory.
    */
-  static async isUrlCached(url: string): Promise<boolean> {
+  static async purgeLegacyAyahCache(): Promise<void> {
+    if (this.legacyCachePurged) return;
+    this.legacyCachePurged = true;
     try {
-      if (!('caches' in window)) return false;
-      const cache = await caches.open(CACHE_NAME);
-      const response = await cache.match(url);
-      return !!response;
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        await caches.delete(LEGACY_AYAH_CACHE_NAME);
+      }
+    } catch {
+      // Ignore storage cleanup errors
+    }
+  }
+
+  private static getFullSurahKey(reciterId: string, surahNumber: number): string {
+    return `${normalizeReciterId(reciterId)}_${surahNumber}`;
+  }
+
+  private static notifyFullSurahCacheChanged(surahNumber: number, reciterId: string) {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('quran_full_surah_cache_changed', {
+          detail: { surahNumber, reciterId: normalizeReciterId(reciterId) }
+        })
+      );
+    }
+  }
+
+  private static async requestPersistentStorage(): Promise<void> {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persist) {
+        await navigator.storage.persist();
+      }
+    } catch {
+      // Ignore if unsupported
+    }
+  }
+
+  private static revokeActiveFullSurahObjectUrlIfDifferent(targetKey?: string) {
+    if (this.activeFullSurahObjectUrl && (!targetKey || this.activeFullSurahObjectUrl.key !== targetKey)) {
+      const oldUrl = this.activeFullSurahObjectUrl.objectUrl;
+      this.activeFullSurahObjectUrl = null;
+      setTimeout(() => URL.revokeObjectURL(oldUrl), 2000);
+    }
+  }
+
+  /**
+   * Check whether the complete single-file MP3 for a surah & reciter is saved permanently in IndexedDB
+   */
+  static async getFullSurahOfflineStatus(
+    reciterId: string,
+    surahNumber: number
+  ): Promise<FullSurahOfflineStatus> {
+    if (!surahNumber) return { isDownloaded: false, sizeBytes: 0 };
+    this.purgeLegacyAyahCache().catch(() => {});
+    const id = this.getFullSurahKey(reciterId, surahNumber);
+    try {
+      const record = await ResilientIndexedDB.executeRead<FullSurahIDBRecord | undefined>(
+        FULL_SURAH_DB_CONFIG,
+        FULL_SURAH_DB_STORE,
+        (store) =>
+          new Promise((resolve, reject) => {
+            const req = store.get(id);
+            req.onsuccess = () => resolve(req.result as FullSurahIDBRecord | undefined);
+            req.onerror = () => reject(req.error);
+          })
+      );
+
+      if (record && record.blob && record.blob.size >= 4096) {
+        return {
+          isDownloaded: true,
+          sizeBytes: record.sizeBytes || record.blob.size,
+          downloadedAt: record.downloadedAt
+        };
+      }
+      return { isDownloaded: false, sizeBytes: 0 };
     } catch (e) {
-      console.warn('Cache check failed:', e);
+      console.warn('Full surah offline status check error:', e);
+      return { isDownloaded: false, sizeBytes: 0 };
+    }
+  }
+
+  /**
+   * Retrieve raw offline MP3 Blob from IndexedDB without creating an ObjectURL (used for audio valley analysis)
+   */
+  static async getFullSurahBlob(
+    reciterId: string,
+    surahNumber: number
+  ): Promise<Blob | null> {
+    if (!surahNumber) return null;
+    const id = this.getFullSurahKey(reciterId, surahNumber);
+    try {
+      const record = await ResilientIndexedDB.executeRead<FullSurahIDBRecord | undefined>(
+        FULL_SURAH_DB_CONFIG,
+        FULL_SURAH_DB_STORE,
+        (store) =>
+          new Promise((resolve, reject) => {
+            const req = store.get(id);
+            req.onsuccess = () => resolve(req.result as FullSurahIDBRecord | undefined);
+            req.onerror = () => reject(req.error);
+          })
+      );
+      if (!record || !record.blob || record.blob.size < 4096) return null;
+      return record.blob;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Retrieve an ObjectURL for an offline-saved full-surah MP3 (returns null if not saved locally)
+   */
+  static async getFullSurahPlayableSource(
+    reciterId: string,
+    surahNumber: number
+  ): Promise<string | null> {
+    this.purgeLegacyAyahCache().catch(() => {});
+    const id = this.getFullSurahKey(reciterId, surahNumber);
+    if (this.activeFullSurahObjectUrl && this.activeFullSurahObjectUrl.key === id) {
+      return this.activeFullSurahObjectUrl.objectUrl;
+    }
+
+    try {
+      const record = await ResilientIndexedDB.executeRead<FullSurahIDBRecord | undefined>(
+        FULL_SURAH_DB_CONFIG,
+        FULL_SURAH_DB_STORE,
+        (store) =>
+          new Promise((resolve, reject) => {
+            const req = store.get(id);
+            req.onsuccess = () => resolve(req.result as FullSurahIDBRecord | undefined);
+            req.onerror = () => reject(req.error);
+          })
+      );
+
+      if (!record || !record.blob) return null;
+
+      const isValid = await ResilientDownloader.isValidAudioBlob(record.blob, 4096);
+      if (!isValid) {
+        await this.deleteFullSurahOffline(reciterId, surahNumber);
+        return null;
+      }
+
+      this.revokeActiveFullSurahObjectUrlIfDifferent(id);
+      const objectUrl = URL.createObjectURL(record.blob);
+      this.activeFullSurahObjectUrl = { key: id, objectUrl };
+      return objectUrl;
+    } catch (e) {
+      console.warn('Failed reading offline full-surah MP3:', e);
+      return null;
+    }
+  }
+
+  /**
+   * Fetch and stream-save a full-surah single MP3 permanently into IndexedDB with byte progress & mirror fallback
+   */
+  static async downloadFullSurahFile(
+    surahNumber: number,
+    reciterId: string,
+    onProgress: (progress: FullSurahDownloadProgress) => void,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    const normReciter = normalizeReciterId(reciterId);
+    const id = this.getFullSurahKey(normReciter, surahNumber);
+    const primaryUrl = getFullSurahAudioUrl(normReciter, surahNumber);
+    const fallbackUrl = getFullSurahAudioFallbackUrl(normReciter, surahNumber);
+    const candidateUrls = [primaryUrl, fallbackUrl].filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
+
+    if (candidateUrls.length === 0) {
+      onProgress({
+        loadedBytes: 0,
+        totalBytes: 0,
+        percentage: 0,
+        status: 'error',
+        error: 'هذه السورة غير متوفرة بصوت القارئ المحدد.'
+      });
       return false;
     }
-  }
 
-  /**
-   * Cache a single audio URL into Cache Storage for offline playback with resilient validation
-   */
-  static async cacheAudioUrl(url: string): Promise<boolean> {
-    try {
-      if (!('caches' in window) || !url) return false;
-      const cache = await caches.open(CACHE_NAME);
-      const match = await cache.match(url);
-      if (match) return true;
+    await this.requestPersistentStorage();
+    this.purgeLegacyAyahCache().catch(() => {});
 
-      const blob = await ResilientDownloader.fetchAudioBlob(url, { retries: 2, minBytes: 1500 });
-      if (blob) {
-        const response = new Response(blob, {
-          headers: {
-            'Content-Type': 'audio/mpeg',
-            'Content-Length': blob.size.toString()
-          }
+    onProgress({
+      loadedBytes: 0,
+      totalBytes: 0,
+      percentage: 0,
+      status: 'downloading'
+    });
+
+    const streamDownloadUrl = async (url: string): Promise<Blob> => {
+      const res = await fetch(url, { signal, cache: 'no-cache' });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html') || contentType.includes('application/xhtml+xml')) {
+        throw new Error('Invalid HTML response instead of MP3');
+      }
+
+      const totalHeader = Number(res.headers.get('content-length') || '0');
+      const totalBytes = Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : 0;
+
+      if (!res.body) {
+        const blob = await res.blob();
+        onProgress({
+          loadedBytes: blob.size,
+          totalBytes: totalBytes || blob.size,
+          percentage: 100,
+          status: 'downloading'
         });
-        await cache.put(url, response);
-        return true;
-      }
-    } catch (e) {
-      console.warn('Failed to cache audio URL:', url, e);
-    }
-    return false;
-  }
-
-  /**
-   * Cache audio for a verse automatically
-   */
-  static async cacheVerseAudio(reciterId: string, globalAyahNumber?: number, surahNumber?: number, ayahNumberInSurah?: number): Promise<boolean> {
-    const url = getQuranAudioUrl(reciterId, globalAyahNumber, surahNumber, ayahNumberInSurah);
-    if (!url) return false;
-    return await this.cacheAudioUrl(url);
-  }
-
-  /**
-   * Get the cached URL as an Object URL (Blob) if available, otherwise return original URL
-   */
-  static async getAudioSource(url: string): Promise<string> {
-    try {
-      if (!('caches' in window)) return url;
-      const cache = await caches.open(CACHE_NAME);
-      const response = await cache.match(url);
-      if (response) {
-        const blob = await response.blob();
-        return URL.createObjectURL(blob);
-      }
-    } catch (e) {
-      console.warn('Error reading from cache:', e);
-    }
-    return url;
-  }
-
-  /**
-   * Check if all ayahs of a surah are downloaded for a given reciter
-   */
-  static async getSurahDownloadStatus(
-    surahNumber: number,
-    totalAyahs: number,
-    reciterId: string,
-    ayahs: any[]
-  ): Promise<{ isDownloaded: boolean; downloadedCount: number }> {
-    try {
-      if (!('caches' in window) || !ayahs || ayahs.length === 0) {
-        return { isDownloaded: false, downloadedCount: 0 };
+        return blob;
       }
 
-      const cache = await caches.open(CACHE_NAME);
-      let downloadedCount = 0;
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let loadedBytes = 0;
+      let lastReportTime = 0;
 
-      for (const ayah of ayahs) {
-        const url = getQuranAudioUrl(reciterId, ayah.number, surahNumber, ayah.numberInSurah);
-        const match = await cache.match(url);
-        if (match) {
-          downloadedCount++;
+      while (true) {
+        if (signal?.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new Error('Aborted');
         }
-      }
 
-      return {
-        isDownloaded: downloadedCount === totalAyahs,
-        downloadedCount
-      };
-    } catch (e) {
-      console.error('Error getting surah download status:', e);
-      return { isDownloaded: false, downloadedCount: 0 };
-    }
-  }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          loadedBytes += value.byteLength;
 
-  /**
-   * Download and cache all ayahs of a surah concurrently with retries & data validation
-   */
-  static async downloadSurah(
-    surahNumber: number,
-    reciterId: string,
-    ayahs: any[],
-    onProgress: (progress: CacheProgress) => void,
-    signal?: AbortSignal
-  ): Promise<void> {
-    try {
-      if (!('caches' in window)) {
-        throw new Error('متصفحك لا يدعم ميزة حفظ الملفات للاستخدام دون اتصال.');
-      }
-
-      const cache = await caches.open(CACHE_NAME);
-      const total = ayahs.length;
-
-      onProgress({
-        total,
-        completed: 0,
-        percentage: 0,
-        status: 'downloading'
-      });
-
-      const batchResult = await ResilientDownloader.runBatch(
-        ayahs,
-        async (ayah, index, batchSignal) => {
-          if (batchSignal?.aborted || signal?.aborted) {
-            throw new Error('Aborted');
-          }
-
-          const url = getQuranAudioUrl(reciterId, ayah.number, surahNumber, ayah.numberInSurah);
-          const alreadyCached = await cache.match(url);
-          if (alreadyCached) {
-            return true;
-          }
-
-          const blob = await ResilientDownloader.fetchAudioBlob(url, {
-            retries: 3,
-            timeoutMs: 15000,
-            minBytes: 1500,
-            signal: batchSignal || signal
-          });
-
-          if (!blob) {
-            console.error(`Failed to download ayah ${ayah.number} after retries:`, url);
-            return false;
-          }
-
-          const response = new Response(blob, {
-            headers: {
-              'Content-Type': 'audio/mpeg',
-              'Content-Length': blob.size.toString()
-            }
-          });
-
-          await cache.put(url, response);
-          return true;
-        },
-        {
-          concurrency: 3,
-          signal,
-          onProgress: (completed, totalCount, percentage) => {
+          const now = Date.now();
+          if (now - lastReportTime >= 150) {
+            lastReportTime = now;
+            const percentage = totalBytes > 0
+              ? Math.min(99, Math.round((loadedBytes / totalBytes) * 100))
+              : 0;
             onProgress({
-              total: totalCount,
-              completed,
+              loadedBytes,
+              totalBytes,
               percentage,
               status: 'downloading'
             });
           }
         }
+      }
+
+      const blobParts: BlobPart[] = chunks.map(c => c.buffer.slice(c.byteOffset, c.byteOffset + c.byteLength) as ArrayBuffer);
+      const finalBlob = new Blob(blobParts, { type: contentType.includes('audio') ? contentType : 'audio/mpeg' });
+      const valid = await ResilientDownloader.isValidAudioBlob(finalBlob, 4096);
+      if (!valid) {
+        throw new Error('فشل التحقق من سلامة الملف الصوتي المحمل');
+      }
+      return finalBlob;
+    };
+
+    let lastErr: any = null;
+    for (const url of candidateUrls) {
+      if (signal?.aborted) throw new Error('Aborted');
+      try {
+        const blob = await streamDownloadUrl(url);
+        const record: FullSurahIDBRecord = {
+          id,
+          surahNumber,
+          reciterId: normReciter,
+          blob,
+          sizeBytes: blob.size,
+          sourceUrl: url,
+          downloadedAt: Date.now()
+        };
+
+        await ResilientIndexedDB.executeWrite(
+          FULL_SURAH_DB_CONFIG,
+          FULL_SURAH_DB_STORE,
+          async (_tx, stores) => {
+            stores[FULL_SURAH_DB_STORE].put(record);
+          }
+        );
+
+        this.revokeActiveFullSurahObjectUrlIfDifferent(id);
+        this.notifyFullSurahCacheChanged(surahNumber, normReciter);
+        AudioTimingService.precacheSurahTimings(normReciter, surahNumber, blob).catch(() => {});
+
+        onProgress({
+          loadedBytes: blob.size,
+          totalBytes: blob.size,
+          percentage: 100,
+          status: 'completed'
+        });
+        return true;
+      } catch (err: any) {
+        if (err?.name === 'AbortError' || err?.message === 'Aborted' || signal?.aborted) {
+          throw err;
+        }
+        lastErr = err;
+        console.warn(`Full-surah download attempt failed for ${url}:`, err);
+      }
+    }
+
+    onProgress({
+      loadedBytes: 0,
+      totalBytes: 0,
+      percentage: 0,
+      status: 'error',
+      error: lastErr?.message || 'تعذر تحميل ملف السورة الكامل. يرجى التحقق من اتصال الإنترنت.'
+    });
+    return false;
+  }
+
+  /**
+   * Delete a locally stored full-surah MP3 from IndexedDB
+   */
+  static async deleteFullSurahOffline(reciterId: string, surahNumber: number): Promise<void> {
+    const normReciter = normalizeReciterId(reciterId);
+    const id = this.getFullSurahKey(normReciter, surahNumber);
+    try {
+      if (this.activeFullSurahObjectUrl?.key === id) {
+        this.revokeActiveFullSurahObjectUrlIfDifferent();
+      }
+      await ResilientIndexedDB.executeWrite(
+        FULL_SURAH_DB_CONFIG,
+        FULL_SURAH_DB_STORE,
+        async (_tx, stores) => {
+          stores[FULL_SURAH_DB_STORE].delete(id);
+        }
+      );
+      this.notifyFullSurahCacheChanged(surahNumber, normReciter);
+    } catch (e) {
+      console.error('Failed deleting offline full surah MP3:', e);
+    }
+  }
+
+  /**
+   * Fast O(1) batch lookup returning all downloaded full-surah numbers for a reciter
+   */
+  static async getDownloadedFullSurahNumbers(reciterId: string): Promise<Set<number>> {
+    const result = new Set<number>();
+    const prefix = `${normalizeReciterId(reciterId)}_`;
+    try {
+      const keys = await ResilientIndexedDB.executeRead<IDBValidKey[]>(
+        FULL_SURAH_DB_CONFIG,
+        FULL_SURAH_DB_STORE,
+        (store) =>
+          new Promise((resolve, reject) => {
+            const req = store.getAllKeys();
+            req.onsuccess = () => resolve(req.result || []);
+            req.onerror = () => reject(req.error);
+          })
       );
 
-      const allSuccess = batchResult.succeeded === total;
-      onProgress({
-        total,
-        completed: batchResult.succeeded,
-        percentage: Math.round((batchResult.succeeded / total) * 100),
-        status: allSuccess ? 'completed' : 'error',
-        error: !allSuccess ? `تم تحميل ${batchResult.succeeded} من أصل ${total} آية. تعذر تحميل البقية بسبب جودة الاتصال.` : undefined
-      });
-    } catch (e: any) {
-      if (e.name === 'AbortError' || signal?.aborted || e.message?.includes('aborted') || e.message === 'Aborted') {
-        throw e;
-      }
-      console.error('Download surah failed:', e);
-      onProgress({
-        total: ayahs.length,
-        completed: 0,
-        percentage: 0,
-        status: 'error',
-        error: e.message || 'حدث خطأ أثناء تحميل السورة'
-      });
-    }
-  }
-
-  /**
-   * Remove cached audio files for a surah and reciter to save space
-   */
-  static async deleteSurahCache(reciterId: string, ayahs: any[], surahNumber?: number): Promise<void> {
-    try {
-      if (!('caches' in window)) return;
-      const cache = await caches.open(CACHE_NAME);
-      for (const ayah of ayahs) {
-        const sNum = surahNumber || (ayah.number ? getAyahLocationFromGlobal(ayah.number).surah : undefined);
-        const url = getQuranAudioUrl(reciterId, ayah.number, sNum, ayah.numberInSurah);
-        await cache.delete(url);
+      for (const k of keys) {
+        if (typeof k === 'string' && k.startsWith(prefix)) {
+          const num = parseInt(k.slice(prefix.length), 10);
+          if (num >= 1 && num <= 114) {
+            result.add(num);
+          }
+        }
       }
     } catch (e) {
-      console.error('Failed to delete surah cache:', e);
+      console.warn('Error scanning offline full-surah keys:', e);
     }
-  }
-
-  /**
-   * Get total cache size in Megabytes (MB)
-   */
-  static async getCacheSize(): Promise<number> {
-    try {
-      if (!('caches' in window)) return 0;
-      if (!('StorageManager' in window) || !navigator.storage || !navigator.storage.estimate) {
-        // Fallback calculation or return mock/0
-        return 0;
-      }
-      const estimate = await navigator.storage.estimate();
-      // This is overall storage used, not just our cache, but standard API
-      // To get specific cache size, we would have to sum up response headers which is slow.
-      // So let's approximate or return used bytes.
-      return Number(((estimate.usage || 0) / (1024 * 1024)).toFixed(1));
-    } catch (e) {
-      return 0;
-    }
-  }
-
-  /**
-   * Clear all audio cache
-   */
-  static async clearAllCache(): Promise<boolean> {
-    try {
-      if (!('caches' in window)) return false;
-      return await caches.delete(CACHE_NAME);
-    } catch (e) {
-      return false;
-    }
+    return result;
   }
 }

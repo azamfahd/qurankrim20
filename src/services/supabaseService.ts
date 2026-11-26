@@ -4,8 +4,10 @@ import { Capacitor } from '@capacitor/core';
 import { App } from '@capacitor/app';
 import { SyncQueueService } from './syncQueueService';
 
-// Initialize Sync Queue Engine on module load
-SyncQueueService.init();
+// Defer Sync Queue Engine initialization past initial mount
+if (typeof window !== 'undefined') {
+  setTimeout(() => SyncQueueService.init(), 2000);
+}
 
 // Official published web URL
 export const PUBLISHED_WEB_URL = 'https://quramkrim20.netlify.app';

@@ -1,7 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Capacitor } from '@capacitor/core';
-import { AppUpdateService, UpdateCheckResult, AppVersionInfo } from '../services/appUpdateService';
-import { AdminService, AppVersionConfig } from '../services/adminService';
+import { UpdateCheckResult, AppVersionInfo } from '../services/appUpdateService';
 import { AppSync } from '../services/appSyncService';
 import { GITHUB_RELEASE_APK_URL } from '../utils/apkConfig';
 import { InAppUpdateModal } from './InAppUpdateModal';
@@ -94,49 +92,7 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
     return () => unsubscribeSync();
   }, []);
 
-  // 2. Real-time listener for owner updates from Supabase (instantly reaches APK & Web)
-  useEffect(() => {
-    const unsubscribe = AdminService.subscribeToVersionConfig((versionConfig: AppVersionConfig | null) => {
-      if (!versionConfig || !versionConfig.latestVersion) return;
-
-      const currentVer = AppUpdateService.getCurrentVersion();
-      const isNewer = AppUpdateService.isNewer(currentVer, versionConfig.latestVersion);
-
-      if (isNewer || versionConfig.forceUpdate) {
-        const details: AppVersionInfo = {
-          version: versionConfig.latestVersion,
-          releaseDate: versionConfig.updatedAt ? versionConfig.updatedAt.split('T')[0] : new Date().toISOString().split('T')[0],
-          updateType: versionConfig.forceUpdate ? 'both' : 'smart',
-          title: `تحديث جديد متوفر للتطبيق (v${versionConfig.latestVersion})`,
-          releaseNotes: versionConfig.releaseNotes || 'تم إصدار تحديث جديد يتضمن تحسينات فورية للأداء والتنبيهات.',
-          features: [
-            'مزامنة فورية كاملة بين تطبيق الهاتف والموقع الرسمي',
-            'تحسين دقة البوصلة وأوقات الصلاة والتنبيهات',
-            'استقرار عالي بدون أي فقدان للبيانات والمصاحف المحملة'
-          ],
-          updateUrl: versionConfig.apkDownloadUrl || GITHUB_RELEASE_APK_URL,
-          downloadUrl: versionConfig.apkDownloadUrl || GITHUB_RELEASE_APK_URL,
-          apkSize: '20 MB',
-          sizeFormatted: '20 MB • تحميل وتثبيت مباشر',
-          timestamp: versionConfig.updatedAt ? new Date(versionConfig.updatedAt).getTime() : Date.now()
-        };
-
-        setUpdateResult({
-          hasUpdate: true,
-          isHotUpdate: !Capacitor.isNativePlatform(),
-          isApkUpdate: true,
-          currentVersion: currentVer,
-          remoteVersion: versionConfig.latestVersion,
-          details
-        });
-        setIsModalOpen(true);
-      }
-    });
-
-    return () => unsubscribe();
-  }, []);
-
-  // 3. Listen to manual update check trigger from any component (e.g., Sidebar or About)
+  // 2. Listen to manual update check trigger from any component (e.g., Sidebar or About)
   useEffect(() => {
     window.addEventListener('check-for-app-updates', handleManualCheck);
 

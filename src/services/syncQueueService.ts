@@ -21,7 +21,6 @@ export class SyncQueueService {
   private static lastError: string | null = null;
   private static listeners: Set<SyncListener> = new Set();
   private static syncIntervalTimer: any = null;
-  private static maxRetriesPerItem = 5;
 
   /**
    * Initialize sync queue engine listeners
@@ -29,7 +28,6 @@ export class SyncQueueService {
   public static init() {
     // 1. Browser online listener
     window.addEventListener('online', () => {
-      console.log('[SyncQueueService] Network connection restored. Draining queue...');
       this.processQueue();
     });
 
@@ -37,23 +35,22 @@ export class SyncQueueService {
     if (Capacitor.isNativePlatform()) {
       App.addListener('appStateChange', (state) => {
         if (state.isActive) {
-          console.log('[SyncQueueService] App resumed. Checking sync queue...');
           this.processQueue();
         }
       });
     }
 
-    // 3. Periodic background sync check (every 30 seconds when online)
+    // 3. Periodic background sync check (every 60 seconds when online)
     if (!this.syncIntervalTimer) {
       this.syncIntervalTimer = setInterval(() => {
         if (navigator.onLine && !this.isSyncing) {
           this.processQueue();
         }
-      }, 30000);
+      }, 60000);
     }
 
-    // Initial check on load
-    setTimeout(() => this.processQueue(), 3000);
+    // Initial check on load (deferred so startup remains fast)
+    setTimeout(() => this.processQueue(), 4000);
   }
 
   /**
@@ -105,8 +102,13 @@ export class SyncQueueService {
     const supabase = getSupabase();
     if (!supabase) return false;
 
-    // Check auth session
     try {
+      // Fast-path: avoid redundant auth session network/storage lookups if queue is empty
+      const precheckPending = await LocalDatabaseService.getPendingSyncItems();
+      if (precheckPending.length === 0) {
+        return true;
+      }
+
       const { data: { session } } = await supabase.auth.getSession();
       const currentUserId = session?.user?.id;
       if (!currentUserId) {
@@ -126,7 +128,6 @@ export class SyncQueueService {
         return true;
       }
 
-      console.log(`[SyncQueueService] Processing ${items.length} pending sync items for user ${currentUserId}`);
       let successCount = 0;
 
       for (const item of items) {
@@ -182,7 +183,7 @@ export class SyncQueueService {
       }
 
       case 'delete_session': {
-        const sessionId = item.payload;
+        const sessionId = typeof item.payload === 'string' ? item.payload : item.payload?.sessionId;
         if (!sessionId) return true;
         const { error } = await client
           .from('chat_sessions')
@@ -218,7 +219,7 @@ export class SyncQueueService {
       }
 
       case 'delete_bookmark': {
-        const bookmarkId = item.payload;
+        const bookmarkId = typeof item.payload === 'string' ? item.payload : item.payload?.bookmarkId;
         if (!bookmarkId) return true;
         const { error } = await client
           .from('bookmarks')

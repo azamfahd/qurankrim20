@@ -98,7 +98,6 @@
       transparent 40%
     ),
     linear-gradient(135deg, #022c22 0%, #043d2e 35%, #065f46 70%, #996515 100%);
-  background-attachment: fixed;
 }
 
 .royal-text-gradient {
@@ -347,15 +346,11 @@ body,
 .line-clamp-3 { -webkit-line-clamp: 3; }
 .line-clamp-4 { -webkit-line-clamp: 4; }
 
-/* Ensure smooth native momentum scrolling and box-sizing */
+/* Ensure smooth box-sizing */
 *,
 *::before,
 *::after {
   box-sizing: border-box;
-}
-
-* {
-  -webkit-overflow-scrolling: touch;
 }
 
 /* Global text wrapping protection so long words never blow out container widths */

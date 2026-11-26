@@ -121,19 +121,6 @@ export class QuranDataService {
     }
   }
 
-  static async getSurahTranslation(surahNumber: number, language: string = 'en.asad') {
-    try {
-      const data = await this.cachedFetch(`${API_BASE}/surah/${surahNumber}/${language}`);
-      if (data && data.code === 200) {
-        return data.data;
-      }
-      throw new Error(`Failed to fetch surah translation ${surahNumber}`);
-    } catch (error) {
-      console.error(`Error fetching surah translation ${surahNumber}:`, error);
-      return null;
-    }
-  }
-
   static async getTafsir(surahNumber: number, ayahNumberInSurah: number, tafsirId: string = 'ar.muyassar') {
     try {
       // Mapping for Quran.com specific rich tafsirs (Ibn Kathir, Al-Saadi, Al-Tabari, etc.)

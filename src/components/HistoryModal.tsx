@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { X, History, MessageSquare, Trash2, ChevronLeft, Calendar, Search, Sparkles, AlertCircle } from 'lucide-react';
 import { ChatSession } from '../types';
 import { motion, AnimatePresence } from 'framer-motion';
+import { getSessionTimestamp, parseSessionTimestamp, sortSessionsNewestFirst } from '../utils/sessionUtils';
 
 interface HistoryModalProps {
   isOpen: boolean;
@@ -160,33 +161,35 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   const [isConfirmingClear, setIsConfirmingClear] = useState(false);
 
   const formatDate = (timestamp: number | string | undefined) => {
-    if (!timestamp) return '';
+    const ts = parseSessionTimestamp(timestamp);
+    if (!ts) return '';
     try {
-      const dateVal = new Date(typeof timestamp === 'string' ? parseInt(timestamp, 10) : timestamp);
       const formatted = new Intl.DateTimeFormat('ar-SA', {
         day: 'numeric',
         month: 'short',
         year: 'numeric'
-      }).format(dateVal);
+      }).format(new Date(ts));
       return toArabicNumbers(formatted);
-    } catch (e) {
+    } catch {
       return '';
     }
   };
 
+  const sortedSessions = useMemo(() => sortSessionsNewestFirst(sessions), [sessions]);
+
   const filteredSessions = useMemo(() => {
     const q = searchQuery.trim();
-    if (!q) return sessions;
-    
-    const normalizedQuery = normalizeText(q);
-    if (!normalizedQuery) return sessions;
+    if (!q) return sortedSessions;
 
-    return sessions.filter(session => {
+    const normalizedQuery = normalizeText(q);
+    if (!normalizedQuery) return sortedSessions;
+
+    return sortedSessions.filter(session => {
       const title = normalizeText(session.title || session.preview || '');
-      const messagesText = session.messages?.map(m => normalizeText(m.content || '')).join(' ') || '';
-      return title.includes(normalizedQuery) || messagesText.includes(normalizedQuery);
+      if (title.includes(normalizedQuery)) return true;
+      return (session.messages || []).some(m => normalizeText(m.content || '').includes(normalizedQuery));
     });
-  }, [sessions, searchQuery]);
+  }, [sortedSessions, searchQuery]);
 
   return (
     <AnimatePresence>
@@ -292,23 +295,25 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                 <div className="space-y-3">
                   {filteredSessions.map((session, index) => {
                     const messageCount = session.messages?.length || 0;
+                    const sessionTs = getSessionTimestamp(session);
+                    const matchedSnippet = searchQuery ? getMessageSnippet(session.messages || [], searchQuery) : null;
+                    const titleMatches = searchQuery
+                      ? normalizeText(session.title || session.preview || '').includes(normalizeText(searchQuery))
+                      : false;
                     return (
-                      <motion.div
-                        key={session.id || `session-${session.createdAt || session.updatedAt || session.date || index}`}
-                        initial={{ opacity: 0, y: 12 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{ delay: Math.min(index * 0.04, 0.4) }}
-                        className="group relative bg-white hover:bg-gradient-to-l hover:from-[#043d2e]/[0.02] hover:to-white border border-[#f0ebd8] hover:border-[#043d2e]/30 rounded-2xl p-4 transition-all duration-300 cursor-pointer shadow-sm hover:shadow-[0_4px_20px_rgba(4,61,46,0.05)] flex items-center gap-4.5"
+                      <div
+                        key={session.id || `session-${sessionTs || index}`}
+                        className="group relative bg-white hover:bg-gradient-to-l hover:from-[#043d2e]/[0.02] hover:to-white border border-[#f0ebd8] hover:border-[#043d2e]/30 rounded-2xl p-4 transition-colors duration-150 cursor-pointer shadow-sm hover:shadow-[0_4px_20px_rgba(4,61,46,0.05)] flex items-center gap-4.5"
                         onClick={() => {
                           onSelectSession(session);
                           onClose();
                         }}
                       >
                         {/* Interactive glow border lines */}
-                        <div className="absolute top-0 right-0 h-full w-1 rounded-l-2xl bg-transparent group-hover:bg-[#d4af37] transition-all duration-300"></div>
+                        <div className="absolute top-0 right-0 h-full w-1 rounded-l-2xl bg-transparent group-hover:bg-[#d4af37] transition-colors duration-150"></div>
 
-                        <div className="w-12 h-12 bg-[#043d2e]/5 group-hover:bg-[#043d2e]/10 border border-[#043d2e]/10 rounded-2xl flex items-center justify-center text-[#043d2e] shrink-0 shadow-inner relative transition-colors duration-300">
-                          <MessageSquare size={20} className="group-hover:scale-105 transition-transform duration-300" />
+                        <div className="w-12 h-12 bg-[#043d2e]/5 group-hover:bg-[#043d2e]/10 border border-[#043d2e]/10 rounded-2xl flex items-center justify-center text-[#043d2e] shrink-0 shadow-inner relative transition-colors duration-150">
+                          <MessageSquare size={20} className="group-hover:scale-105 transition-transform duration-150" />
                           {/* Inner tiny count badge */}
                           <span className="absolute -top-1.5 -left-1.5 min-w-[20px] h-5 px-1.5 rounded-full bg-[#043d2e] text-[#f1e5ac] text-[10px] font-black border border-white flex items-center justify-center shadow-sm">
                             {toArabicNumbers(messageCount.toString())}
@@ -316,18 +321,18 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                         </div>
                         
                         <div className="flex-1 min-w-0">
-                          <h4 className="text-xs font-bold text-gray-800 mb-1 leading-relaxed line-clamp-2 group-hover:text-[#043d2e] transition-colors duration-300">
+                          <h4 className="text-xs font-bold text-gray-800 mb-1 leading-relaxed line-clamp-2 group-hover:text-[#043d2e] transition-colors duration-150">
                             {highlightText(session.title || session.preview || "حوار وتأمل قرآني", searchQuery)}
                           </h4>
                           
                           {/* Intelligent matched snippet preview if query is entered */}
-                          {searchQuery && getMessageSnippet(session.messages || [], searchQuery) && (
+                          {matchedSnippet && (
                             <div className="mt-1.5 p-2 bg-emerald-50/40 hover:bg-emerald-50/60 border border-emerald-100/50 rounded-xl text-[11px] text-gray-650 font-medium leading-normal transition-colors">
                               <span className="text-[#043d2e] font-bold">
-                                {getMessageSnippet(session.messages || [], searchQuery)?.role === 'user' ? 'سؤالك: ' : 'المساعد: '}
+                                {matchedSnippet.role === 'user' ? 'سؤالك: ' : 'المساعد: '}
                               </span>
                               <span className="text-gray-700">
-                                {highlightText(getMessageSnippet(session.messages || [], searchQuery)?.text || '', searchQuery)}
+                                {highlightText(matchedSnippet.text, searchQuery)}
                               </span>
                             </div>
                           )}
@@ -335,7 +340,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                           <div className="flex items-center gap-3 text-[11px] text-gray-500 font-bold flex-wrap mt-2">
                             <span className="flex items-center gap-1.5">
                               <Calendar size={12} className="text-[#d4af37]" />
-                              {formatDate(session.date)}
+                              {formatDate(sessionTs)}
                             </span>
                             <span className="opacity-30">•</span>
                             <span className="text-[#043d2e] bg-[#043d2e]/5 px-2 py-0.5 rounded font-bold text-[10px]">
@@ -346,7 +351,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                                 <span className="opacity-30">•</span>
                                 <span className="text-[#d4af37] bg-[#d4af37]/5 border border-[#d4af37]/15 px-2 py-0.5 rounded font-bold text-[10px] flex items-center gap-1">
                                   <Sparkles size={10} />
-                                  {normalizeText(session.title || session.preview || '').includes(normalizeText(searchQuery)) ? 'تطابق في العنوان' : 'تطابق في الرسائل'}
+                                  {titleMatches ? 'تطابق في العنوان' : 'تطابق في الرسائل'}
                                 </span>
                               </>
                             )}
@@ -365,10 +370,10 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                             <Trash2 size={16} />
                           </button>
                           <div className="w-8 h-8 rounded-xl bg-slate-50 border border-slate-100 text-slate-400 group-hover:text-[#043d2e] group-hover:bg-white group-hover:border-[#043d2e]/20 flex items-center justify-center transition-all">
-                            <ChevronLeft size={16} className="group-hover:-translate-x-0.5 transition-transform duration-300 mt-0.5" />
+                            <ChevronLeft size={16} className="group-hover:-translate-x-0.5 transition-transform duration-150 mt-0.5" />
                           </div>
                         </div>
-                      </motion.div>
+                      </div>
                     );
                   })}
                 </div>

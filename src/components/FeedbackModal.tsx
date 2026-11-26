@@ -68,8 +68,8 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({ isOpen, onClose, o
       setIsSubmitted(true);
       onShowToast('تم تجهيز رسالة الاقتراح بنجاح!', 'success');
       
-      // Attempt to open the mail client
-      window.open(mailtoUrl, '_blank');
+      // Attempt to open the mail client without triggering popup blockers
+      window.location.href = mailtoUrl;
     }, 1200);
   };
 
@@ -146,16 +146,15 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({ isOpen, onClose, o
 
             {/* Content Area */}
             <div id="feedback-modal-content" className="flex-1 overflow-y-auto py-5 px-1 text-right custom-scrollbar">
-              <AnimatePresence mode="wait">
-                {!isSubmitted ? (
-                  <motion.form
-                    key="feedback-form"
-                    initial={{ opacity: 0, x: 20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    exit={{ opacity: 0, x: -20 }}
-                    onSubmit={handleSubmit}
-                    className="space-y-5"
-                  >
+              {!isSubmitted ? (
+                <motion.form
+                  key="feedback-form"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.16 }}
+                  onSubmit={handleSubmit}
+                  className="space-y-5"
+                >
                     {/* Welcome Text */}
                     <p className="text-xs text-gray-600 leading-relaxed font-semibold bg-gray-50 p-3.5 rounded-2xl border border-gray-100">
                       برأيكم نطور ونحسن <strong>أنيس القلوب</strong>. يسعد المطور جداً باستقبال اقتراحاتكم، أفكاركم، أو بلاغاتكم لحل أي عائق، والرد عليكم على بريدكم الإلكتروني في أسرع وقت.
@@ -290,14 +289,14 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({ isOpen, onClose, o
                       )}
                     </button>
                   </motion.form>
-                ) : (
-                  <motion.div
-                    key="success-card"
-                    initial={{ opacity: 0, scale: 0.95 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.95 }}
-                    className="py-8 text-center space-y-6"
-                  >
+              ) : (
+                <motion.div
+                  key="success-card"
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  transition={{ duration: 0.16 }}
+                  className="py-8 text-center space-y-6"
+                >
                     <div className="w-20 h-20 rounded-full bg-emerald-50 border border-emerald-100 flex items-center justify-center mx-auto text-emerald-500 shadow-inner">
                       <CheckCircle2 size={44} className="animate-bounce" />
                     </div>
@@ -331,9 +330,8 @@ export const FeedbackModal: React.FC<FeedbackModalProps> = ({ isOpen, onClose, o
                         كتابة اقتراح آخر
                       </button>
                     </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                </motion.div>
+              )}
             </div>
           </motion.div>
         </motion.div>

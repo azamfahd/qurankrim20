@@ -1,6 +1,7 @@
 import Dexie, { Table } from 'dexie';
 import { ChatSession, Bookmark, UserSettings } from '../types';
 import { Capacitor } from '@capacitor/core';
+import { parseSessionTimestamp, sortSessionsNewestFirst } from '../utils/sessionUtils';
 
 export interface LocalNote {
   id: string;
@@ -252,7 +253,7 @@ export class LocalDatabaseService {
               updatedAt: row.updated_at
             });
           }
-          if (items.length > 0) return items;
+          if (items.length > 0) return sortSessionsNewestFirst(items);
         }
       } catch (sqLiteErr) {
         // Fallback to IndexedDB
@@ -260,28 +261,32 @@ export class LocalDatabaseService {
 
       const sessions = await localDb.sessions.toArray();
       if (sessions && sessions.length > 0) {
-        return sessions.sort((a, b) => {
-          const timeA = typeof a.updatedAt === 'number' ? a.updatedAt : (typeof a.date === 'number' ? a.date : 0);
-          const timeB = typeof b.updatedAt === 'number' ? b.updatedAt : (typeof b.date === 'number' ? b.date : 0);
-          return timeB - timeA;
-        });
+        return sortSessionsNewestFirst(sessions);
       }
 
       // Fallback to localStorage
       const fallback = localStorage.getItem('anis_history');
-      return fallback ? JSON.parse(fallback) : [];
+      return fallback ? sortSessionsNewestFirst(JSON.parse(fallback)) : [];
     } catch (e) {
       console.warn('Error reading sessions from local database:', e);
-      const fallback = localStorage.getItem('anis_history');
-      return fallback ? JSON.parse(fallback) : [];
+      try {
+        const fallback = localStorage.getItem('anis_history');
+        return fallback ? sortSessionsNewestFirst(JSON.parse(fallback)) : [];
+      } catch {
+        return [];
+      }
     }
   }
 
   public static async saveSession(session: ChatSession): Promise<void> {
+    const parsedDate = parseSessionTimestamp(session.date);
+    const parsedCreated = parseSessionTimestamp(session.createdAt) || parsedDate || Date.now();
+    const parsedUpdated = parseSessionTimestamp(session.updatedAt) || parsedDate || parsedCreated;
     const sessionWithTimestamps: ChatSession = {
       ...session,
-      createdAt: session.createdAt || (typeof session.date === 'number' ? session.date : Date.now()),
-      updatedAt: session.updatedAt || (typeof session.date === 'number' ? session.date : Date.now())
+      date: parsedDate || parsedUpdated,
+      createdAt: parsedCreated,
+      updatedAt: parsedUpdated
     };
 
     try {
@@ -306,18 +311,15 @@ export class LocalDatabaseService {
       console.warn('Local saveSession error:', e);
     }
 
-    // Always mirror to localStorage for extra redundancy
+    // Mirror directly to localStorage sorted newest-first without re-querying DB
     try {
-      const current = await this.getAllSessions();
-      const existingIdx = current.findIndex(s => s.id === session.id);
-      let updated: ChatSession[];
-      if (existingIdx >= 0) {
-        updated = [...current];
-        updated[existingIdx] = sessionWithTimestamps;
-      } else {
-        updated = [sessionWithTimestamps, ...current];
-      }
-      localStorage.setItem('anis_history', JSON.stringify(updated));
+      const raw = localStorage.getItem('anis_history');
+      const current: ChatSession[] = raw ? JSON.parse(raw) : [];
+      const merged = sortSessionsNewestFirst([
+        sessionWithTimestamps,
+        ...(Array.isArray(current) ? current.filter(s => s && s.id !== session.id) : [])
+      ]);
+      localStorage.setItem('anis_history', JSON.stringify(merged));
     } catch (err) {
       console.warn('LocalStorage backup error:', err);
     }

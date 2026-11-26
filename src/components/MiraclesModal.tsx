@@ -21,10 +21,8 @@ import {
   Loader2
 } from 'lucide-react';
 import { miraclesData, MiracleCategory, MiracleItem } from '../data/miracles';
-import { getQuranAudioUrl } from '../utils/quranAudio';
-import { AudioCacheService } from '../quran-platform/services/audioCacheService';
+import { playSurahAyahSegment, AyahSegmentPlaybackHandle } from '../quran-platform/services/surahSegmentAudio';
 import { NumericalAnalysisViewer } from './NumericalAnalysisViewer';
-import { AudioPoolManager } from '../services/audioPoolManager';
 import { useAppEvent } from '../services/appEventBus';
 
 interface MiraclesModalProps {
@@ -62,7 +60,7 @@ const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline
   const [searchQuery, setSearchQuery] = useState("");
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [isLoadingAudio, setIsLoadingAudio] = useState<string | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const segmentHandleRef = useRef<AyahSegmentPlaybackHandle | null>(null);
 
   useEffect(() => {
     try {
@@ -82,123 +80,68 @@ const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline
 
   // Cleanup audio on unmount or close
   useEffect(() => {
+    if (!isOpen && segmentHandleRef.current) {
+      segmentHandleRef.current.stop();
+      segmentHandleRef.current = null;
+      setPlayingId(null);
+      setIsLoadingAudio(null);
+    }
     return () => {
-      if (audioRef.current) {
-        AudioPoolManager.release(audioRef.current);
-        audioRef.current = null;
+      if (segmentHandleRef.current) {
+        segmentHandleRef.current.stop();
+        segmentHandleRef.current = null;
       }
     };
-  }, []);
+  }, [isOpen]);
 
-  const toggleAudio = async (miracle: MiracleItem) => {
+  const toggleAudio = (miracle: MiracleItem) => {
     if (!isOnline) {
       if (onShowToast) onShowToast("عذراً، التشغيل الصوتي يتطلب اتصالاً بالإنترنت.", 'info');
       return;
     }
 
     if (playingId === miracle.id) {
-      if (audioRef.current) {
-        AudioPoolManager.release(audioRef.current);
-        audioRef.current = null;
+      if (segmentHandleRef.current) {
+        segmentHandleRef.current.stop();
+        segmentHandleRef.current = null;
       }
       setPlayingId(null);
       setIsLoadingAudio(null);
       return;
     }
 
-    // Stop current playing audio
-    if (audioRef.current) {
-      AudioPoolManager.release(audioRef.current);
-      audioRef.current = null;
+    if (segmentHandleRef.current) {
+      segmentHandleRef.current.stop();
+      segmentHandleRef.current = null;
+    }
+
+    if (!miracle.surahNumber || !miracle.ayahNumber) {
+      if (onShowToast) onShowToast("عذراً، لم نتمكن من العثور على رابط التلاوة.", 'error');
+      return;
     }
 
     setPlayingId(miracle.id);
     setIsLoadingAudio(miracle.id);
 
-    const reciterId = 'ar.alafasy';
-    const fetchAudioUrl = async (surah?: number, ayah?: number, useFallback: boolean = false): Promise<string | null> => {
-      if (!surah || !ayah) return null;
-      if (!useFallback) {
-        // Here we rely on getQuranAudioUrl falling back if globalAyahNumber is not passed
-        return getQuranAudioUrl(reciterId, undefined, surah, ayah);
-      } else {
-        try {
-          const response = await fetch(`https://api.alquran.cloud/v1/ayah/${surah}:${ayah}/${reciterId}`);
-          const result = await response.json();
-          if (result.code === 200 && result.data?.audio) {
-            return result.data.audio;
-          }
-        } catch (e) {
-          console.warn("Failed to fetch audio from fallback API:", e);
-        }
+    segmentHandleRef.current = playSurahAyahSegment({
+      surahNumber: miracle.surahNumber,
+      ayahNumber: miracle.ayahNumber,
+      reciterId: 'ar.alafasy',
+      onStart: () => {
+        setIsLoadingAudio(null);
+      },
+      onEnded: () => {
+        segmentHandleRef.current = null;
+        setPlayingId(null);
+        setIsLoadingAudio(null);
+      },
+      onError: (msg) => {
+        segmentHandleRef.current = null;
+        setPlayingId(null);
+        setIsLoadingAudio(null);
+        if (onShowToast) onShowToast(msg || "عذراً، فشل تحميل التلاوة.", 'error');
       }
-      return null;
-    };
-
-    const playWithUrl = async (url: string, isRetry: boolean = false) => {
-      const resolvedSrc = await AudioCacheService.getAudioSource(url);
-      const audio = AudioPoolManager.acquire();
-      audio.src = resolvedSrc;
-      audioRef.current = audio;
-      
-      audio.onended = () => {
-        setPlayingId(null);
-        setIsLoadingAudio(null);
-        AudioPoolManager.release(audio);
-        if (audioRef.current === audio) {
-          audioRef.current = null;
-        }
-      };
-      
-      audio.onerror = async () => {
-        AudioPoolManager.release(audio);
-        if (audioRef.current === audio) {
-          audioRef.current = null;
-        }
-        if (!isRetry) {
-          const fallbackUrl = await fetchAudioUrl(miracle.surahNumber, miracle.ayahNumber, true);
-          if (fallbackUrl && fallbackUrl !== url) {
-            playWithUrl(fallbackUrl, true);
-            return;
-          }
-        }
-        setPlayingId(null);
-        setIsLoadingAudio(null);
-        if (onShowToast) onShowToast("عذراً، فشل تحميل التلاوة.", 'error');
-      };
-
-      try {
-        await audio.play();
-        setIsLoadingAudio(null);
-      } catch (e: any) {
-        if (e?.name === 'AbortError' || e?.message?.includes('interrupted')) {
-          return;
-        }
-        AudioPoolManager.release(audio);
-        if (audioRef.current === audio) {
-          audioRef.current = null;
-        }
-        if (!isRetry) {
-          const fallbackUrl = await fetchAudioUrl(miracle.surahNumber, miracle.ayahNumber, true);
-          if (fallbackUrl && fallbackUrl !== url) {
-            playWithUrl(fallbackUrl, true);
-            return;
-          }
-        }
-        setPlayingId(null);
-        setIsLoadingAudio(null);
-      }
-    };
-
-    const initialUrl = await fetchAudioUrl(miracle.surahNumber, miracle.ayahNumber);
-    if (!initialUrl) {
-      setPlayingId(null);
-      setIsLoadingAudio(null);
-      if (onShowToast) onShowToast("عذراً، لم نتمكن من العثور على رابط التلاوة.", 'error');
-      return;
-    }
-    
-    await playWithUrl(initialUrl);
+    });
   };
 
   // Flatten and filter miracles if there is a search query
@@ -291,13 +234,12 @@ const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline
 
           {/* Content */}
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 custom-scrollbar bg-stone-50 dark:bg-gray-950">
-            <AnimatePresence mode="wait">
               {searchQuery.trim() !== "" && !selectedCategory ? (
                 <motion.div
                   key="search-results"
-                  initial={{ opacity: 0, y: 20 }}
+                  initial={{ opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -20 }}
+                  transition={{ duration: 0.16 }}
                   className="space-y-6 max-w-3xl mx-auto pb-8"
                 >
                   {searchResults.length > 0 ? (
@@ -388,9 +330,9 @@ const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline
               ) : !selectedCategory ? (
                 <motion.div
                   key="categories"
-                  initial={{ opacity: 0, x: -20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 20 }}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.16 }}
                   className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
                 >
                   {miraclesData.map((category) => (
@@ -424,9 +366,9 @@ const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline
               ) : (
                 <motion.div
                   key="items"
-                  initial={{ opacity: 0, x: 20 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: -20 }}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.16 }}
                   className="space-y-6 max-w-3xl mx-auto pb-8"
                 >
                   {selectedCategory.miracles.map((miracle, index) => (
@@ -505,7 +447,6 @@ const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline
                   ))}
                 </motion.div>
               )}
-            </AnimatePresence>
           </div>
         </motion.div>
       </motion.div>

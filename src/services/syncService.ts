@@ -1,6 +1,7 @@
-import { SupabaseService, getSupabase } from './supabaseService';
+import { SupabaseService } from './supabaseService';
 import { ChatSession, UserSettings, Bookmark } from '../types';
 import { LocalDatabaseService } from '../db/localDb';
+import { SyncQueueService } from './syncQueueService';
 
 export class SyncService {
   private static isSyncing = false;
@@ -19,7 +20,6 @@ export class SyncService {
 
     // 1. Listen for browser/app online event
     window.addEventListener('online', () => {
-      console.log('🌐 Network connection restored. Triggering auto-sync with Supabase...');
       const uid = getUserId();
       if (uid && !this.isGuest(uid)) {
         this.processSyncQueue(uid, getSettings());
@@ -38,47 +38,14 @@ export class SyncService {
   }
 
   /**
-   * Process all pending mutations created while offline
+   * Process all pending mutations created while offline via the unified SyncQueueService engine
    */
-  public static async processSyncQueue(userId: string, settings: UserSettings): Promise<void> {
+  public static async processSyncQueue(userId: string, _settings?: UserSettings): Promise<void> {
     if (this.isSyncing || !navigator.onLine || !userId || this.isGuest(userId)) return;
-    const client = getSupabase();
-    if (!client) return;
 
     try {
       this.isSyncing = true;
-      const pendingItems = await LocalDatabaseService.getPendingSyncItems(userId);
-      if (pendingItems.length === 0) return;
-
-      for (const item of pendingItems) {
-        try {
-          switch (item.type) {
-            case 'session':
-              await SupabaseService.saveSessions(userId, [item.payload]);
-              await LocalDatabaseService.removeSyncItem(item.id);
-              break;
-            case 'delete_session':
-              await SupabaseService.deleteSession(item.payload.sessionId);
-              await LocalDatabaseService.removeSyncItem(item.id);
-              break;
-            case 'bookmark':
-              await SupabaseService.saveBookmark(userId, item.payload);
-              await LocalDatabaseService.removeSyncItem(item.id);
-              break;
-            case 'delete_bookmark':
-              await SupabaseService.deleteBookmark(userId, item.payload.bookmarkId);
-              await LocalDatabaseService.removeSyncItem(item.id);
-              break;
-            case 'settings':
-              await SupabaseService.saveUserSettings(userId, item.payload);
-              await LocalDatabaseService.removeSyncItem(item.id);
-              break;
-          }
-        } catch (itemErr) {
-          console.warn('Sync queue item process error:', itemErr);
-          break; // Stop loop on network error to retry later
-        }
-      }
+      await SyncQueueService.processQueue();
     } catch (e) {
       console.warn('processSyncQueue error:', e);
     } finally {

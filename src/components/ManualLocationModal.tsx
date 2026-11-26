@@ -38,6 +38,7 @@ export const ManualLocationModal: React.FC<ManualLocationModalProps> = ({
   const [customLat, setCustomLat] = useState<string>(currentLocation ? currentLocation.latitude.toString() : '15.3694');
   const [customLon, setCustomLon] = useState<string>(currentLocation ? currentLocation.longitude.toString() : '44.1910');
   const [customName, setCustomName] = useState<string>(currentLocation ? currentLocation.name : '');
+  const [coordsError, setCoordsError] = useState<string | null>(null);
 
   // Extract unique countries
   const countries = useMemo(() => {
@@ -113,10 +114,11 @@ export const ManualLocationModal: React.FC<ManualLocationModalProps> = ({
   const handleApplyCustomCoords = () => {
     const lat = parseFloat(customLat);
     const lon = parseFloat(customLon);
-    if (isNaN(lat) || isNaN(lon)) {
-      alert('يرجى إدخال أرقام صحيحة لخط العرض وخط الطول');
+    if (isNaN(lat) || isNaN(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+      setCoordsError('يرجى إدخال أرقام صحيحة لخط العرض (-90 إلى 90) وخط الطول (-180 إلى 180)');
       return;
     }
+    setCoordsError(null);
     const loc: UserLocation = {
       latitude: lat,
       longitude: lon,
@@ -377,7 +379,10 @@ export const ManualLocationModal: React.FC<ManualLocationModalProps> = ({
                         type="number"
                         step="0.0001"
                         value={customLat}
-                        onChange={(e) => setCustomLat(e.target.value)}
+                        onChange={(e) => {
+                          setCustomLat(e.target.value);
+                          if (coordsError) setCoordsError(null);
+                        }}
                         placeholder="15.3694"
                         className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 text-xs text-slate-800 dark:text-slate-100 font-mono"
                       />
@@ -388,12 +393,22 @@ export const ManualLocationModal: React.FC<ManualLocationModalProps> = ({
                         type="number"
                         step="0.0001"
                         value={customLon}
-                        onChange={(e) => setCustomLon(e.target.value)}
+                        onChange={(e) => {
+                          setCustomLon(e.target.value);
+                          if (coordsError) setCoordsError(null);
+                        }}
                         placeholder="44.1910"
                         className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5 text-xs text-slate-800 dark:text-slate-100 font-mono"
                       />
                     </div>
                   </div>
+
+                  {coordsError && (
+                    <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-bold flex items-center gap-2">
+                      <AlertCircle size={15} className="shrink-0" />
+                      <span>{coordsError}</span>
+                    </div>
+                  )}
 
                   <button
                     type="button"

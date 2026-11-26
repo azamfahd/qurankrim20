@@ -112,8 +112,7 @@ const QuranTafsir = () => {
     setSurahAndAyah, 
     setCurrentView, 
     fontSize,
-    setPlayingAyahNumber,
-    setIsAudioPlaying
+    startAudioPlayback
   } = useQuranContext();
 
   const [tafsirData, setTafsirData] = useState<any>(null);
@@ -235,8 +234,7 @@ const QuranTafsir = () => {
   };
 
   const playAyahAudio = () => {
-    setPlayingAyahNumber(currentAyah);
-    setIsAudioPlaying(true);
+    startAudioPlayback(currentSurah, currentAyah);
   };
 
   const downloadImageCard = async () => {
@@ -447,7 +445,7 @@ const QuranTafsir = () => {
             style={{ width: '800px', borderRadius: '32px' }}
             dir="rtl"
           >
-            <div className="absolute inset-0 opacity-5 bg-[url('https://www.transparenttextures.com/patterns/arabesque.png')]"></div>
+            <div className="absolute inset-0 opacity-10 bg-[radial-gradient(#d97706_1px,transparent_1px)] [background-size:16px_16px] pointer-events-none"></div>
             <div className="absolute top-0 right-0 w-36 h-36 bg-emerald-600/10 rounded-bl-full"></div>
             <div className="absolute bottom-0 left-0 w-36 h-36 bg-amber-600/10 rounded-tr-full"></div>
             
@@ -485,7 +483,7 @@ const QuranTafsir = () => {
         {/* Ayah Quranic Text Card */}
         {ayahData && (
           <div className="bg-white dark:bg-gray-900 p-5 sm:p-8 rounded-3xl shadow-xs border border-amber-200/60 dark:border-amber-900/30 text-center relative overflow-hidden">
-            <div className="absolute inset-0 opacity-5 bg-[url('https://www.transparenttextures.com/patterns/arabesque.png')]"></div>
+            <div className="absolute inset-0 opacity-10 bg-[radial-gradient(#d97706_1px,transparent_1px)] [background-size:16px_16px] pointer-events-none"></div>
             
             <div className="flex items-center justify-between mb-4 relative z-10">
               <span className="text-xs font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 px-3 py-1 rounded-full border border-amber-200 dark:border-amber-800">
