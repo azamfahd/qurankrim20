@@ -13,7 +13,7 @@ import { getInstalledBuildNumber } from './appVersioning';
 import { GITHUB_RELEASE_APK_URL } from '../utils/apkConfig';
 
 export const PRIMARY_DOMAIN_URL = 'https://qurankrim20.netlify.app';
-export const MIRROR_DOMAIN_URL = 'https://quramkrim20.netlify.app';
+export const MIRROR_DOMAIN_URL = 'https://qurankrim20.netlify.app';
 
 export const STORAGE_KEYS = {
   VERSION_CACHE: 'anis_appsync_version_cache',

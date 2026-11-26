@@ -12,7 +12,7 @@ import { getInstalledBuildNumber } from './appVersioning';
 import { GITHUB_RELEASE_APK_URL } from '../utils/apkConfig';
 
 export const PUBLISHED_DOMAIN_URL = 'https://qurankrim20.netlify.app';
-export const FALLBACK_DOMAIN_URL = 'https://quramkrim20.netlify.app';
+export const FALLBACK_DOMAIN_URL = 'https://qurankrim20.netlify.app';
 
 export interface AppVersionInfo {
   version: string;

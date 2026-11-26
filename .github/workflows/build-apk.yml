@@ -18,6 +18,7 @@ jobs:
       ANDROID_SDK_ROOT: ${{ vars.ANDROID_HOME || '/usr/local/lib/android/sdk' }}
       ANIS_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANIS_RELEASE_KEYSTORE_BASE64 }}
       ANIS_RELEASE_STORE_PASSWORD: ${{ secrets.ANIS_RELEASE_STORE_PASSWORD }}
+      RELEASE_VERSION: 1.1.${{ github.run_number }}
 
     steps:
       - name: Checkout repository

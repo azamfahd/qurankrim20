@@ -7,6 +7,12 @@
   NODE_VERSION = "22"
 
 [[redirects]]
+  from = "/app-release.apk"
+  to = "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk"
+  status = 302
+  force = true
+
+[[redirects]]
   from = "/api/ai/chat"
   to = "/.netlify/functions/ai-chat"
   status = 200

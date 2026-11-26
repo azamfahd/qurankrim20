@@ -3,6 +3,15 @@ import fs from 'fs';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
+function getReleaseVersion(): string {
+  try {
+    const packageJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'));
+    return process.env.RELEASE_VERSION || packageJson.version || '1.1.1';
+  } catch {
+    return process.env.RELEASE_VERSION || '1.1.1';
+  }
+}
+
 function versionGeneratorPlugin() {
   function getFilesRecursively(dir: string, baseDir: string): string[] {
     let results: string[] = [];
@@ -43,7 +52,7 @@ function versionGeneratorPlugin() {
         const publicDir = path.resolve(process.cwd(), 'public');
         const versionFile = path.join(publicDir, 'version.json');
         let versionData: Record<string, unknown> = {
-          version: "1.1.0",
+          version: process.env.RELEASE_VERSION || '1.1.1',
           updateUrl: "https://ais-pre-imufz5jbfygi72mp53f7ga-119789279212.europe-west2.run.app",
           releaseNotes: "تحديث جديد يتضمن تحسينات وميزات إضافية.",
           timestamp: buildTimestamp
@@ -52,6 +61,9 @@ function versionGeneratorPlugin() {
           if (fs.existsSync(versionFile)) {
             versionData = { ...versionData, ...JSON.parse(fs.readFileSync(versionFile, 'utf-8')), timestamp: buildTimestamp };
           }
+          // CI's release version is authoritative; an older committed version.json
+          // must never downgrade the version embedded in a new web/APK build.
+          versionData.version = process.env.RELEASE_VERSION || versionData.version;
         } catch {}
         
         this.emitFile({
@@ -116,6 +128,7 @@ function versionGeneratorPlugin() {
 
 export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, '.', '');
+    const releaseVersion = getReleaseVersion();
     return {
       server: {
         port: 3000,
@@ -131,7 +144,7 @@ export default defineConfig(({ mode }) => {
         versionGeneratorPlugin()
       ],
       define: {
-        '__APP_VERSION__': JSON.stringify(JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8')).version || '1.1.0'),
+        '__APP_VERSION__': JSON.stringify(releaseVersion),
         'process.env.API_KEY': JSON.stringify(process.env.GEMINI_API_KEY || process.env.API_KEY || env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || ''),
         'process.env.GEMINI_API_KEY': JSON.stringify(process.env.GEMINI_API_KEY || process.env.API_KEY || env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || ''),
         'process.env.VITE_SUPABASE_URL': JSON.stringify(env.VITE_SUPABASE_URL || env.VITE_SUPABASE_DATABASE_URL || env.SUPABASE_URL || ''),

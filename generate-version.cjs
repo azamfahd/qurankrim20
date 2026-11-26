@@ -20,7 +20,8 @@ try {
 } catch {}
 
 const runNumber = parseInt(process.env.GITHUB_RUN_NUMBER || '1', 10);
-const [major, minor, patch] = (pkg.version || '1.1.1').split('.').map(n => parseInt(n || '0', 10));
+const releaseVersion = process.env.RELEASE_VERSION || pkg.version || '1.1.1';
+const [major, minor, patch] = releaseVersion.split('.').map(n => parseInt(n || '0', 10));
 const versionCode = (major * 10000) + (minor * 100) + (patch * 10) + runNumber;
 
 const apkPath = path.join(publicDir, 'app-release.apk');
@@ -32,12 +33,13 @@ if (fs.existsSync(apkPath)) {
 
 const versionData = {
   ...existingData,
-  version: pkg.version || "1.1.1",
+  version: releaseVersion,
   sizeFormatted,
   versionCode: versionCode,
   updateUrl: process.env.VITE_APK_DOWNLOAD_URL || "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk",
   downloadUrl: process.env.VITE_APK_DOWNLOAD_URL || "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk",
-  mirrorUrl: "https://quramkrim20.netlify.app/app-release.apk",
+  primaryUrl: "https://qurankrim20.netlify.app/app-release.apk",
+  mirrorUrl: "https://qurankrim20.netlify.app/app-release.apk",
   releaseNotes: "إصلاح آلية اكتشاف تحديث Android. لمستخدمي النسخ السابقة: اختاروا تنزيل APK الكامل من GitHub وأكّدوا التثبيت في Android؛ تنزيل الملف وحده لا يثبت التحديث.",
   features: [
     "يقارن التطبيق رقم البناء المثبت فعليًا برقم بناء الإصدار المنشور.",
