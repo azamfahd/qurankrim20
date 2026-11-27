@@ -1,7 +1,7 @@
 {
   "name": "anis-al-qulub-quranic-companion",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.1.42",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

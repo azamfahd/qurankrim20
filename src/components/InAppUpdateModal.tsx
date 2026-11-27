@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { 
-  Download, RefreshCw, Smartphone, Sparkles, X, 
-  CheckCircle2, Zap, Check, 
-  Rocket 
+import {
+  Download, RefreshCw, Smartphone, Sparkles, X,
+  CheckCircle2, Zap, Check, Rocket, ExternalLink, ShieldAlert
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AppUpdateService, AppVersionInfo } from '../services/appUpdateService';
+import { GITHUB_RELEASE_APK_URL } from '../utils/apkConfig';
 
 interface InAppUpdateModalProps {
   isOpen: boolean;
@@ -14,6 +14,7 @@ interface InAppUpdateModalProps {
   isHotUpdate: boolean;
   isApkUpdate: boolean;
   currentVersion: string;
+  currentBuildNumber?: number | null;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -24,6 +25,7 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
   isHotUpdate,
   isApkUpdate,
   currentVersion,
+  currentBuildNumber,
   onShowToast
 }) => {
   const [isUpdatingHot, setIsUpdatingHot] = useState(false);
@@ -32,6 +34,8 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
   const [isHotUpdateCompleted, setIsHotUpdateCompleted] = useState(false);
 
   if (!isOpen || !updateInfo) return null;
+
+  const apkDownloadHref = updateInfo.downloadUrl || updateInfo.updateUrl || GITHUB_RELEASE_APK_URL;
 
   const handleApplyHotUpdate = async () => {
     setIsUpdatingHot(true);
@@ -44,7 +48,7 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
     });
 
     if (success) {
-      const newVer = updateInfo.version || '1.1.1';
+      const newVer = updateInfo.version || currentVersion;
       localStorage.setItem('anis_hot_updated_version', newVer);
       window.dispatchEvent(new CustomEvent('app-update-completed', { detail: { version: newVer } }));
       setIsHotUpdateCompleted(true);
@@ -56,9 +60,8 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
   };
 
   const handleDownloadApk = () => {
-    AppUpdateService.downloadApk(updateInfo.updateUrl);
-    onShowToast?.('جاري بدء تنزيل ملف الـ APK المحدث مباشرة...', 'info');
-    onClose();
+    AppUpdateService.downloadApk(apkDownloadHref);
+    onShowToast?.('جاري فتح رابط تنزيل APK من GitHub. بعد اكتمال التنزيل أكّد التثبيت في Android.', 'info');
   };
 
   const handleFinishAndReload = () => {
@@ -67,7 +70,7 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
 
   return (
     <AnimatePresence>
-      <motion.div 
+      <motion.div
         key="in-app-update-backdrop"
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
@@ -86,7 +89,7 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
             boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7), 0 0 35px rgba(212, 175, 55, 0.25)'
           }}
         >
-          {/* Ambient Gold Glow & Pattern */}
+          {/* Ambient Gold Glow */}
           <div className="absolute top-0 right-0 w-48 h-48 bg-amber-400/10 rounded-full blur-3xl pointer-events-none" />
           <div className="absolute bottom-0 left-0 w-48 h-48 bg-emerald-400/10 rounded-full blur-3xl pointer-events-none" />
 
@@ -103,7 +106,7 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
 
           {/* Header */}
           <div className="flex items-start gap-4">
-            <div 
+            <div
               className="w-14 h-14 rounded-2xl flex items-center justify-center font-black shrink-0 text-slate-950 shadow-lg"
               style={{
                 background: 'linear-gradient(135deg, #fef08a 0%, #eab308 50%, #ca8a04 100%)',
@@ -121,18 +124,18 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black shadow-xs">
                   {updateInfo.version
-                    ? `الإصدار ${updateInfo.version}${updateInfo.versionCode ? ` • البناء ${updateInfo.versionCode}` : ''}`
+                    ? `الجديد: v${updateInfo.version}${updateInfo.versionCode ? ` • البناء ${updateInfo.versionCode}` : ''}`
                     : 'تحديث جديد'}
                 </span>
                 <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-900/80 text-emerald-200 border border-emerald-500/30 font-bold">
-                  الحالي: v{currentVersion}
+                  {`الحالي: v${currentVersion}${currentBuildNumber ? ` • البناء ${currentBuildNumber}` : ''}`}
                 </span>
               </div>
 
               <h3 className="text-lg sm:text-xl font-black text-white mt-1.5 leading-snug">
                 {updateInfo.title || 'تحديث جديد متوفر للتطبيق'}
               </h3>
-              <p className="text-xs text-emerald-200/90 mt-0.5">
+              <p className="text-xs text-emerald-200/90 mt-1 leading-relaxed">
                 {updateInfo.releaseNotes || 'يتوفر إصدار أحدث يقدم مميزات وتحسينات جديدة للأداء والتنبيهات.'}
               </p>
             </div>
@@ -143,7 +146,7 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
             <div className="mt-4 p-3.5 sm:p-4 rounded-2xl bg-emerald-950/60 border border-emerald-500/20 backdrop-blur-xs">
               <h4 className="text-xs font-black text-amber-300 flex items-center gap-1.5 mb-2.5">
                 <Zap size={14} />
-                <span>ما الجديد في هذا التحديث:</span>
+                <span>ملاحظات وتفاصيل التحديث:</span>
               </h4>
               <ul className="space-y-2">
                 {updateInfo.features.map((feat, idx) => (
@@ -156,7 +159,7 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
             </div>
           )}
 
-          {/* Live In-App Update Progress (if updating) */}
+          {/* Live In-App Update Progress (Web OTA) */}
           {isUpdatingHot && (
             <div className="mt-5 p-4 rounded-2xl bg-black/40 border border-amber-400/40 space-y-3">
               <div className="flex items-center justify-between text-xs">
@@ -169,9 +172,8 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
                 </span>
               </div>
 
-              {/* Progress bar */}
               <div className="w-full h-3 rounded-full bg-emerald-950 overflow-hidden p-0.5 border border-emerald-600/40">
-                <motion.div 
+                <motion.div
                   className="h-full rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 shadow-sm"
                   initial={{ width: 0 }}
                   animate={{ width: `${hotProgress}%` }}
@@ -213,20 +215,48 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
                     <Zap size={18} className="stroke-[2.5] text-slate-950" />
                     <div className="flex flex-col items-start leading-tight">
                       <span>تحديث موارد الموقع الآن</span>
-                      <span className="text-[10px] font-bold text-slate-800 opacity-90">لا يستبدل تطبيق Android ولا يغير الحزمة المثبتة</span>
+                      <span className="text-[10px] font-bold text-slate-800 opacity-90">تحديث واجهة الويب دون استبدال ملف APK</span>
                     </div>
                   </button>
                 )}
 
                 {isApkUpdate && (
-                  <button
-                    onClick={handleDownloadApk}
-                    className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-bold text-emerald-100 bg-emerald-900/60 hover:bg-emerald-800/80 border border-emerald-500/30 hover:border-amber-400/50 transition-all cursor-pointer"
-                  >
-                    <Smartphone size={15} />
-                    <span>تنزيل APK للتحديث ({updateInfo.apkSize || '20 MB'})</span>
-                    <Download size={14} className="mr-1" />
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      onClick={handleDownloadApk}
+                      className={`w-full flex items-center justify-center gap-2.5 py-3 px-5 rounded-2xl font-black text-sm shadow-xl transition-all cursor-pointer ${
+                        !isHotUpdate
+                          ? 'text-slate-950 border border-amber-200 hover:brightness-110'
+                          : 'text-emerald-100 bg-emerald-900/60 hover:bg-emerald-800/80 border border-emerald-500/30 hover:border-amber-400/50 text-xs py-2.5'
+                      }`}
+                      style={!isHotUpdate ? {
+                        background: 'linear-gradient(135deg, #fef08a 0%, #eab308 50%, #ca8a04 100%)'
+                      } : undefined}
+                    >
+                      <Smartphone size={17} />
+                      <span>تنزيل APK الجديد (v{updateInfo.version})</span>
+                      <Download size={16} />
+                    </button>
+
+                    <div className="rounded-xl bg-black/25 border border-emerald-500/20 p-2.5 space-y-1.5">
+                      <div className="flex items-start gap-2 text-[11px] text-amber-200/95 leading-relaxed">
+                        <ShieldAlert size={14} className="text-amber-300 shrink-0 mt-0.5" />
+                        <span>
+                          ملاحظة مهمة: تنزيل ملف APK لا يثبته تلقائياً؛ بعد انتهاء التحميل افتح الملف وأكّد خيار <strong>التثبيت / التحديث</strong> في Android.
+                        </span>
+                      </div>
+                      <a
+                        href={apkDownloadHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center justify-between gap-2 text-[10px] text-emerald-200/85 hover:text-amber-200 font-mono bg-emerald-950/60 px-2.5 py-1.5 rounded-lg border border-emerald-500/20 truncate"
+                        dir="ltr"
+                      >
+                        <span className="truncate">{apkDownloadHref}</span>
+                        <ExternalLink size={12} className="shrink-0" />
+                      </a>
+                    </div>
+                  </div>
                 )}
 
                 <button

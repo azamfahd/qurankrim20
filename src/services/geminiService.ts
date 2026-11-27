@@ -36,13 +36,11 @@ export function getPrioritizedGeminiKey(userCustomKey?: string): string {
 }
 
 /**
- * Automatically synchronize default Gemini API key from published deployment (quramkrim20.netlify.app)
+ * Automatically synchronize default Gemini API key from published deployment (qurankrim20.netlify.app)
  * Allows APK users to use the default AI key configured in Netlify environment variables seamlessly!
  */
 export async function syncDefaultApiKeyFromWeb(): Promise<string | null> {
   const endpoints = [
-    'https://quramkrim20.netlify.app/api/ai/key',
-    'https://quramkrim20.netlify.app/.netlify/functions/ai-key',
     'https://qurankrim20.netlify.app/api/ai/key',
     'https://qurankrim20.netlify.app/.netlify/functions/ai-key',
     '/api/ai/key'
@@ -479,8 +477,6 @@ export class QuranChatSession {
       
       if (isNativeApp) {
         // In APK / Native app, prioritize published Netlify serverless endpoints directly!
-        candidateEndpoints.push('https://quramkrim20.netlify.app/api/ai/chat');
-        candidateEndpoints.push('https://quramkrim20.netlify.app/.netlify/functions/ai-chat');
         candidateEndpoints.push('https://qurankrim20.netlify.app/api/ai/chat');
         candidateEndpoints.push('https://qurankrim20.netlify.app/.netlify/functions/ai-chat');
         if (import.meta.env.VITE_BACKEND_API_URL) {
@@ -492,8 +488,6 @@ export class QuranChatSession {
           candidateEndpoints.push(`${window.location.origin.replace(/\/$/, '')}/api/ai/chat`);
           candidateEndpoints.push('/api/ai/chat');
         }
-        candidateEndpoints.push('https://quramkrim20.netlify.app/api/ai/chat');
-        candidateEndpoints.push('https://quramkrim20.netlify.app/.netlify/functions/ai-chat');
         candidateEndpoints.push('https://qurankrim20.netlify.app/api/ai/chat');
         candidateEndpoints.push('https://qurankrim20.netlify.app/.netlify/functions/ai-chat');
         if (import.meta.env.VITE_BACKEND_API_URL) {

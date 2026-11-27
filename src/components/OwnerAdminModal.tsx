@@ -48,7 +48,7 @@ export const OwnerAdminModal: React.FC<OwnerAdminModalProps> = ({
   // Version Config State
   const [versionTarget, setVersionTarget] = useState<string>(APP_VERSION);
   const [minSupportedVersion, setMinSupportedVersion] = useState<string>('1.0.0');
-  const [apkDownloadUrl, setApkDownloadUrl] = useState<string>('https://quramkrim20.netlify.app/app-release.apk');
+  const [apkDownloadUrl, setApkDownloadUrl] = useState<string>('https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk');
   const [forceUpdate, setForceUpdate] = useState<boolean>(false);
   const [releaseNotes, setReleaseNotes] = useState<string>('تحسينات أداء عامة، تحديث أوقات الصلاة المباشرة وإضافة لوحة تحكم المالك.');
 

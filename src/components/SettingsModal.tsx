@@ -37,12 +37,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [isLoggingInSupabase, setIsLoggingInSupabase] = useState(false);
   const [showBatteryGuide, setShowBatteryGuide] = useState(false);
   const [showDeveloperKey, setShowDeveloperKey] = useState(false);
+  const [displayVersion, setDisplayVersion] = useState<string>(AppUpdateService.getCurrentVersion());
+  const [displayBuildNumber, setDisplayBuildNumber] = useState<number | null>(null);
 
   // Sync state when settings prop or modal visibility changes
   React.useEffect(() => {
     if (isOpen) {
       const activeReciter = localStorage.getItem('quran_reciter') || settings.reciter || 'ar.faresabbad';
       setLocalSettings({ ...settings, reciter: activeReciter });
+      void AppUpdateService.getCurrentAppMetadata().then((meta) => {
+        setDisplayVersion(meta.version);
+        setDisplayBuildNumber(meta.buildNumber);
+      });
     }
   }, [settings, isOpen]);
 
@@ -301,7 +307,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="w-full py-2.5 px-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 text-emerald-800 text-xs font-bold hover:bg-emerald-100 transition-all flex items-center justify-center gap-2"
                   >
                     <Globe size={14} className="text-emerald-600" />
-                    <span>الموقع الرسمي: quramkrim20.netlify.app</span>
+                    <span>الموقع الرسمي: qurankrim20.netlify.app</span>
                     <ExternalLink size={12} className="opacity-70" />
                   </a>
                 </div>
@@ -600,7 +606,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <div className="text-center space-y-0.5">
               <p className="text-[10px] text-gray-400 font-bold uppercase tracking-widest">
-                أنيس القلوب - الإصدار {AppUpdateService.getCurrentVersion()}
+                أنيس القلوب - الإصدار {displayVersion}{displayBuildNumber ? ` • البناء ${displayBuildNumber}` : ''}
               </p>
               <p className="text-[10px] text-[#043d2e]/60 font-black">
                 إعداد: المهندس/ عزام فهد

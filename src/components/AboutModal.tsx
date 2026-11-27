@@ -5,6 +5,7 @@ import {
   Calculator, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { AppUpdateService } from '../services/appUpdateService';
 
 interface AboutModalProps {
   isOpen: boolean;
@@ -91,6 +92,17 @@ const InteractiveCard = ({
 
 export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose, onOpenFeedback }) => {
   const [activeTab, setActiveTab] = useState<TabType>('overview');
+  const [installedVersion, setInstalledVersion] = useState<string>(AppUpdateService.getCurrentVersion());
+  const [installedBuild, setInstalledBuild] = useState<number | null>(null);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      void AppUpdateService.getCurrentAppMetadata().then((meta) => {
+        setInstalledVersion(meta.version);
+        setInstalledBuild(meta.buildNumber);
+      });
+    }
+  }, [isOpen]);
 
   const tabs = [
     { id: 'overview' as TabType, label: 'فكرة البرنامج وهدفه', icon: Heart, badge: 'عن أنيس القلوب' },
@@ -480,7 +492,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose, onOpenF
                 
                 <div className="pt-1 flex flex-col sm:flex-row items-center justify-center gap-2">
                   <span className="text-[10px] text-gray-500 font-bold bg-gray-100 px-2.5 py-1 rounded-lg">
-                    الإصدار المثبت: v1.1.0
+                    الإصدار المثبت: v{installedVersion}{installedBuild ? ` • البناء ${installedBuild}` : ''}
                   </span>
                   <button
                     onClick={() => {

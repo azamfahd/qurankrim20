@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { UpdateCheckResult, AppVersionInfo } from '../services/appUpdateService';
-import { AppSync } from '../services/appSyncService';
+import { AppSync, AppSyncCheckResult } from '../services/appSyncService';
 import { GITHUB_RELEASE_APK_URL } from '../utils/apkConfig';
 import { InAppUpdateModal } from './InAppUpdateModal';
 
@@ -13,13 +13,20 @@ interface UpdateNotifierProps {
 export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) => {
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const dismissedKeyRef = useRef<string | null>(null);
+  const lastCheckAtRef = useRef<number>(0);
 
-  const showUpdateResult = useCallback((syncResult: Awaited<ReturnType<typeof AppSync.checkForUpdates>>) => {
+  const showUpdateResult = useCallback((syncResult: AppSyncCheckResult, forceOpen = false) => {
     if (!syncResult.hasUpdate || !syncResult.data) return;
+
+    const candidateKey = `${syncResult.remoteVersion}:${syncResult.data.versionCode || 0}`;
+    if (!forceOpen && dismissedKeyRef.current === candidateKey) {
+      return;
+    }
 
     const details: AppVersionInfo = {
       version: syncResult.remoteVersion,
-      versionCode: syncResult.data.versionCode || 1,
+      versionCode: syncResult.data.versionCode,
       releaseDate: syncResult.data.apkUpdated ? syncResult.data.apkUpdated.split('T')[0] : new Date().toISOString().split('T')[0],
       updateType: syncResult.data.updateType || 'smart',
       title: syncResult.data.title || `تحديث جديد متوفر للتطبيق (v${syncResult.remoteVersion})`,
@@ -30,8 +37,8 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
       ],
       updateUrl: syncResult.data.updateUrl || syncResult.data.downloadUrl || GITHUB_RELEASE_APK_URL,
       downloadUrl: syncResult.data.downloadUrl || syncResult.data.updateUrl || GITHUB_RELEASE_APK_URL,
-      apkSize: syncResult.data.apkSize || '20 MB',
-      sizeFormatted: syncResult.data.sizeFormatted || '20 MB • تحميل وتثبيت مباشر',
+      apkSize: syncResult.data.apkSize || 'APK رسمي',
+      sizeFormatted: syncResult.data.sizeFormatted || 'تحميل وتثبيت مباشر عبر GitHub Release',
       timestamp: syncResult.data.timestamp || Date.now()
     };
 
@@ -40,73 +47,86 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
       isHotUpdate: syncResult.isHotUpdate,
       isApkUpdate: syncResult.isApkUpdate,
       currentVersion: syncResult.currentVersion,
+      currentBuildNumber: syncResult.currentBuildNumber,
       remoteVersion: syncResult.remoteVersion,
       details
     });
     setIsModalOpen(true);
   }, []);
 
-  const checkAutomatically = useCallback(async (forceFresh = true) => {
+  const checkAutomatically = useCallback(async (forceFresh = true, bypassCooldown = false) => {
+    const now = Date.now();
+    if (!bypassCooldown && now - lastCheckAtRef.current < 8000) {
+      return;
+    }
+    lastCheckAtRef.current = now;
+
     try {
       const syncResult = await AppSync.checkForUpdates(forceFresh);
-      showUpdateResult(syncResult);
+      showUpdateResult(syncResult, false);
     } catch (error) {
-      // Automatic checks are silent; the manual button reports connection errors.
       console.warn('[UpdateNotifier] Automatic update check failed:', error);
     }
   }, [showUpdateResult]);
 
   const handleManualCheck = useCallback(async () => {
+    dismissedKeyRef.current = null;
     onShowToast?.('جاري فحص التحديثات من الخادم الرسمي (qurankrim20.netlify.app)... 🔍', 'info');
     try {
       const syncResult = await AppSync.checkForUpdates(true);
       if (syncResult.hasUpdate && syncResult.data) {
-        showUpdateResult(syncResult);
+        showUpdateResult(syncResult, true);
         onShowToast?.(`تم العثور على تحديث جديد (v${syncResult.remoteVersion})! 🎉`, 'success');
       } else {
-        onShowToast?.(`أنت تستخدم أحدث إصدار متاح (v${syncResult.currentVersion}) ✨`, 'success');
+        const buildBadge = syncResult.currentBuildNumber ? ` • البناء ${syncResult.currentBuildNumber}` : '';
+        onShowToast?.(`أنت تستخدم أحدث إصدار متاح (v${syncResult.currentVersion}${buildBadge}) ✨`, 'success');
       }
-    } catch (err) {
+    } catch {
       onShowToast?.('تعذر الاتصال بخادم التحديثات حالياً، يرجى التحقق من اتصال الإنترنت.', 'error');
     }
   }, [onShowToast, showUpdateResult]);
 
-  // 1. Initial background check and real-time subscription via AppSync
+  // 1. Check on launch, shortly after launch, on Android foreground resume, and on tab visibility
   useEffect(() => {
     const unsubscribeSync = AppSync.subscribeToUpdates((syncResult) => {
-      showUpdateResult(syncResult);
+      showUpdateResult(syncResult, false);
     });
 
-    // Do not rely only on the delayed AppSync timer. APKs are commonly resumed
-    // from Android's recent-apps screen and need a fresh check at that moment.
-    const startupTimer = window.setTimeout(() => {
-      checkAutomatically(true);
-    }, Capacitor.isNativePlatform() ? 1500 : 3000);
+    // Immediate launch check
+    void checkAutomatically(true, true);
+
+    // Follow-up check shortly after startup (after native bridge settles)
+    const followUpTimer = window.setTimeout(() => {
+      void checkAutomatically(true, true);
+    }, Capacitor.isNativePlatform() ? 2200 : 3500);
 
     let appStateHandle: { remove: () => Promise<void> } | null = null;
     if (Capacitor.isNativePlatform()) {
       CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-        if (isActive) checkAutomatically(true);
+        if (isActive) {
+          void checkAutomatically(true, false);
+        }
       }).then(handle => { appStateHandle = handle; }).catch(() => {});
     }
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') checkAutomatically(true);
+      if (document.visibilityState === 'visible') {
+        void checkAutomatically(true, false);
+      }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       unsubscribeSync();
-      window.clearTimeout(startupTimer);
+      window.clearTimeout(followUpTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       appStateHandle?.remove().catch(() => {});
     };
   }, [checkAutomatically, showUpdateResult]);
 
-  // 2. Listen to manual update check trigger from any component (e.g., Sidebar or About)
+  // 2. Manual check listener (Sidebar, AboutModal, etc.)
   useEffect(() => {
     window.addEventListener('check-for-app-updates', handleManualCheck);
-
     return () => {
       window.removeEventListener('check-for-app-updates', handleManualCheck);
     };
@@ -116,14 +136,22 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
     return null;
   }
 
+  const handleClose = () => {
+    if (updateResult.details) {
+      dismissedKeyRef.current = `${updateResult.remoteVersion}:${updateResult.details.versionCode || 0}`;
+    }
+    setIsModalOpen(false);
+  };
+
   return (
     <InAppUpdateModal
       isOpen={isModalOpen}
-      onClose={() => setIsModalOpen(false)}
+      onClose={handleClose}
       updateInfo={updateResult.details}
       isHotUpdate={updateResult.isHotUpdate}
       isApkUpdate={updateResult.isApkUpdate}
       currentVersion={updateResult.currentVersion}
+      currentBuildNumber={updateResult.currentBuildNumber}
       onShowToast={onShowToast}
     />
   );

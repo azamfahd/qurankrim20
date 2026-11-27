@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Download, Share2, Smartphone, Globe, CheckCircle2, Apple, ShieldCheck, Zap, Info, Monitor } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { triggerApkDownload } from '../utils/apkConfig';
+import { triggerApkDownload, APP_VERSION } from '../utils/apkConfig';
 
 interface InstallModalProps {
   isOpen: boolean;
@@ -71,7 +71,7 @@ export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, onS
   };
 
   const handleDownloadApk = () => {
-    triggerApkDownload(onShowToast, '1.1.0');
+    triggerApkDownload(onShowToast, APP_VERSION);
   };
 
   const handleShareApp = () => {
@@ -127,7 +127,7 @@ export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, onS
                 <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
                   <span>{isDesktop ? 'تثبيت أنيس القلوب على الكمبيوتر' : 'تحميل وتثبيت التطبيق'}</span>
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold">
-                    الإصدار 1.1.0
+                    الإصدار {APP_VERSION}
                   </span>
                 </h3>
                 <p className="text-xs text-amber-200/80 font-medium mt-0.5">

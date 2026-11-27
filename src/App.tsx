@@ -459,13 +459,7 @@ const App: React.FC = () => {
         AdhanAudioEngine.stop();
         setIsLiveAdhanBannerOpen(false);
       } else if (event.data.type === "APK_UPDATE_AVAILABLE") {
-        const hasInstalledApk = localStorage.getItem(
-          "anis_apk_installed_version"
-        );
-        if (hasInstalledApk && event.data.versionInfo) {
-          setApkUpdateInfo(event.data.versionInfo);
-          setIsApkUpdateBannerOpen(true);
-        }
+        window.dispatchEvent(new CustomEvent("check-for-app-updates"));
       } else if (event.data.type === "PWA_UPDATE_AVAILABLE") {
         showToast(
           "تم إصدار تحديث جديد للتطبيق! قم بتحديث الصفحة للحصول على الميزات الجديدة.",

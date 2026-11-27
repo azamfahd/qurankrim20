@@ -6,7 +6,6 @@ const BASE_PRECACHE = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/version.json',
   '/build-assets.json',
   '/app-icon.svg',
 ];
@@ -37,8 +36,8 @@ self.addEventListener('install', (event) => {
           if (Array.isArray(dynamicAssets)) {
             const dynamicPromises = dynamicAssets.map(async (assetPath) => {
               try {
-                // Skip APK binaries, sourcemaps, audio files, and heavy downloads from SW precache
-                if (assetPath.endsWith('.apk') || assetPath.endsWith('.map') || assetPath.endsWith('.zip') || assetPath.endsWith('.mp3') || assetPath.endsWith('.wav') || assetPath.endsWith('.ogg')) {
+                // Skip APK binaries, version metadata, sourcemaps, and heavy audio files from SW precache
+                if (assetPath === '/version.json' || assetPath.endsWith('.apk') || assetPath.endsWith('.map') || assetPath.endsWith('.zip') || assetPath.endsWith('.mp3') || assetPath.endsWith('.wav') || assetPath.endsWith('.ogg')) {
                   return;
                 }
                 // Ensure we don't re-fetch what's already in BASE_PRECACHE
@@ -92,6 +91,19 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
+
+  // 0. Bypass Service Worker cache & navigation fallback completely for APK binaries and live version checks
+  if (
+    url.pathname === '/app-release.apk' ||
+    url.pathname === '/api/download-apk' ||
+    url.pathname.endsWith('.apk') ||
+    url.pathname === '/version.json' ||
+    url.pathname === '/api/version' ||
+    url.pathname === '/api/system/version'
+  ) {
+    event.respondWith(fetch(event.request));
+    return;
+  }
 
   // 1. التعامل مع طلبات التصفح (Navigation Requests) - عند فتح أو تحديث التطبيق
   if (event.request.mode === 'navigate') {
@@ -324,7 +336,7 @@ async function checkPwaVersionAndNotify() {
 // دالة فحص وتنبيه المستخدم بوجود تحديث جديد لملف الـ APK
 async function checkApkVersionAndNotify(currentInstalledVersion) {
   try {
-    const res = await fetch('/api/version', { cache: 'no-cache' });
+    const res = await fetch('/version.json?t=' + Date.now(), { cache: 'no-store' });
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (!res.ok || !contentType.includes('application/json')) return;
     const data = await res.json();
@@ -339,15 +351,17 @@ async function checkApkVersionAndNotify(currentInstalledVersion) {
       const isNewer = isVersionNewer(serverVersion, currentInstalledVersion);
 
       if (isNewer) {
+        const defaultApkUrl = 'https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk';
         const clientsList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
         clientsList.forEach((client) => {
           client.postMessage({
             type: 'APK_UPDATE_AVAILABLE',
             versionInfo: {
               version: serverVersion,
+              versionCode: data.versionCode,
               releaseNotes: apkData.releaseNotes || data.releaseNotes || '',
               sizeFormatted: apkData.sizeFormatted || data.sizeFormatted || data.apkSize || '',
-              downloadUrl: apkData.downloadUrl || data.downloadUrl || data.updateUrl || '/app-release.apk'
+              downloadUrl: apkData.downloadUrl || data.downloadUrl || data.updateUrl || defaultApkUrl
             }
           });
         });

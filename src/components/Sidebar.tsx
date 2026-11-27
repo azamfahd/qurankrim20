@@ -63,6 +63,7 @@ export const Sidebar = React.memo<SidebarProps>(({
 }) => {
   const [isStandalone, setIsStandalone] = React.useState<boolean>(false);
   const [currentVersion, setCurrentVersion] = React.useState<string>(AppUpdateService.getCurrentVersion());
+  const [currentBuildNumber, setCurrentBuildNumber] = React.useState<number | null>(null);
   const [availableUpdate, setAvailableUpdate] = React.useState<string | null>(null);
 
   const isOwner = (currentUserEmail?.trim().toLowerCase() === OWNER_EMAIL.toLowerCase()) || 
@@ -70,6 +71,32 @@ export const Sidebar = React.memo<SidebarProps>(({
                   (typeof localStorage !== 'undefined' && localStorage.getItem('anis_auth_email')?.trim().toLowerCase() === OWNER_EMAIL.toLowerCase());
 
   React.useEffect(() => {
+    let isMounted = true;
+
+    const refreshVersionDisplay = async () => {
+      const meta = await AppUpdateService.getCurrentAppMetadata();
+      if (!isMounted) return;
+      setCurrentVersion(meta.version);
+      setCurrentBuildNumber(meta.buildNumber);
+
+      try {
+        const cachedRaw = localStorage.getItem('anis_appsync_version_cache');
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw);
+          const newerVer = parsed?.version && AppUpdateService.isNewer(meta.version, parsed.version);
+          const newerBuild = meta.buildNumber !== null &&
+            Number(parsed?.versionCode) > meta.buildNumber;
+          if (newerVer || newerBuild) {
+            setAvailableUpdate(parsed.version);
+          } else {
+            setAvailableUpdate(null);
+          }
+        }
+      } catch {}
+    };
+
+    void refreshVersionDisplay();
+
     const handleUpdateCompleted = (e: any) => {
       const newVer = e?.detail?.version || AppUpdateService.getCurrentVersion();
       setCurrentVersion(newVer);
@@ -78,28 +105,24 @@ export const Sidebar = React.memo<SidebarProps>(({
 
     const handleUpdateAvailable = (e: any) => {
       if (e?.detail?.version) {
-        const cur = AppUpdateService.getCurrentVersion();
-        if (AppUpdateService.isNewer(cur, e.detail.version)) {
-          setAvailableUpdate(e.detail.version);
-        }
+        void (async () => {
+          const meta = await AppUpdateService.getCurrentAppMetadata();
+          if (!isMounted) return;
+          const newerVer = AppUpdateService.isNewer(meta.version, e.detail.version);
+          const remoteCode = Number(e?.detail?.versionCode ?? e?.detail?.details?.versionCode);
+          const newerBuild = meta.buildNumber !== null && Number.isSafeInteger(remoteCode) && remoteCode > meta.buildNumber;
+          if (newerVer || newerBuild) {
+            setAvailableUpdate(e.detail.version);
+          }
+        })();
       }
     };
-
-    // Check cached remote version without spawning duplicate Supabase realtime channels
-    try {
-      const cachedRaw = localStorage.getItem('anis_appsync_version_cache');
-      if (cachedRaw) {
-        const parsed = JSON.parse(cachedRaw);
-        if (parsed?.version && AppUpdateService.isNewer(AppUpdateService.getCurrentVersion(), parsed.version)) {
-          setAvailableUpdate(parsed.version);
-        }
-      }
-    } catch {}
 
     window.addEventListener('app-update-completed', handleUpdateCompleted);
     window.addEventListener('app-update-available', handleUpdateAvailable);
 
     return () => {
+      isMounted = false;
       window.removeEventListener('app-update-completed', handleUpdateCompleted);
       window.removeEventListener('app-update-available', handleUpdateAvailable);
     };
@@ -399,7 +422,7 @@ export const Sidebar = React.memo<SidebarProps>(({
                 إعداد المهندس/ عزام فهد
               </p>
               <p className="text-[10px] text-gray-400/80">
-                الإصدار {currentVersion}
+                الإصدار {currentVersion}{currentBuildNumber ? ` (البناء ${currentBuildNumber})` : ''}
               </p>
             </div>
           </motion.div>

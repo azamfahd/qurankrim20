@@ -212,13 +212,18 @@ function configureAndroid() {
       }
 
       // Calculate versionCode and versionName from the CI release version.
-      let pkg = { version: '1.1.1' };
+      let pkg = { version: '1.1.42' };
       try {
-        pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+        const versionJsonPath = path.join(__dirname, '..', 'public', 'version.json');
+        if (fs.existsSync(versionJsonPath)) {
+          pkg = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
+        } else {
+          pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+        }
       } catch (e) {}
 
       const runNumber = parseInt(process.env.GITHUB_RUN_NUMBER || '1', 10);
-      const releaseVersion = process.env.RELEASE_VERSION || pkg.version || '1.1.1';
+      const releaseVersion = process.env.RELEASE_VERSION || pkg.version || '1.1.42';
       const versionParts = releaseVersion.split('.').map(n => parseInt(n || '0', 10));
       const major = versionParts[0] || 1;
       const minor = versionParts[1] || 1;
@@ -246,15 +251,18 @@ function configureAndroid() {
         gradleContent = gradleContent.replace('buildTypes {', signingBlock + 'buildTypes {');
       }
 
-      // 3. Ensure release and debug buildTypes use signingConfig safely without corrupting signingConfigs block
+      // 3. Ensure release buildType uses signingConfig.release regardless of whitespace or debug blocks
       if (gradleContent.includes('signingConfigs {') && !gradleContent.includes('signingConfig signingConfigs.release')) {
-        // Inject signingConfig into the release block inside buildTypes
-        gradleContent = gradleContent.replace(
-          /buildTypes\s*\{\s*release\s*\{/,
-          `buildTypes {
-        release {
-            signingConfig signingConfigs.release`
-        );
+        const buildTypesIdx = gradleContent.indexOf('buildTypes');
+        if (buildTypesIdx !== -1) {
+          const beforeBuildTypes = gradleContent.slice(0, buildTypesIdx);
+          let afterBuildTypes = gradleContent.slice(buildTypesIdx);
+          afterBuildTypes = afterBuildTypes.replace(
+            /(\brelease\s*\{)/,
+            '$1\n            signingConfig signingConfigs.release'
+          );
+          gradleContent = beforeBuildTypes + afterBuildTypes;
+        }
       }
 
       fs.writeFileSync(buildGradlePath, gradleContent, 'utf8');

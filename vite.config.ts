@@ -4,11 +4,20 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
 function getReleaseVersion(): string {
+  if (process.env.RELEASE_VERSION) {
+    return process.env.RELEASE_VERSION;
+  }
+  try {
+    const versionJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'public', 'version.json'), 'utf-8'));
+    if (versionJson?.version) {
+      return String(versionJson.version).replace(/^v/i, '').trim();
+    }
+  } catch {}
   try {
     const packageJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf-8'));
-    return process.env.RELEASE_VERSION || packageJson.version || '1.1.1';
+    return packageJson.version || '1.1.42';
   } catch {
-    return process.env.RELEASE_VERSION || '1.1.1';
+    return '1.1.42';
   }
 }
 
@@ -25,6 +34,7 @@ function versionGeneratorPlugin() {
         // Exclude specific files that should never be pre-cached in browser Service Worker
         const isExcluded = 
           file === 'sw.js' || 
+          file === 'version.json' ||
           file.endsWith('.map') || 
           file.endsWith('.apk') || 
           file.endsWith('.zip') ||
@@ -51,9 +61,11 @@ function versionGeneratorPlugin() {
         const buildTimestamp = Date.now();
         const publicDir = path.resolve(process.cwd(), 'public');
         const versionFile = path.join(publicDir, 'version.json');
+        const defaultApkUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk";
         let versionData: Record<string, unknown> = {
-          version: process.env.RELEASE_VERSION || '1.1.1',
-          updateUrl: "https://ais-pre-imufz5jbfygi72mp53f7ga-119789279212.europe-west2.run.app",
+          version: getReleaseVersion(),
+          downloadUrl: defaultApkUrl,
+          updateUrl: defaultApkUrl,
           releaseNotes: "تحديث جديد يتضمن تحسينات وميزات إضافية.",
           timestamp: buildTimestamp
         };
@@ -63,7 +75,13 @@ function versionGeneratorPlugin() {
           }
           // CI's release version is authoritative; an older committed version.json
           // must never downgrade the version embedded in a new web/APK build.
-          versionData.version = process.env.RELEASE_VERSION || versionData.version;
+          const resolvedVer = String(process.env.RELEASE_VERSION || versionData.version || getReleaseVersion()).replace(/^v/i, '').trim();
+          versionData.version = resolvedVer;
+          if (process.env.GITHUB_RUN_NUMBER) {
+            const runNum = parseInt(process.env.GITHUB_RUN_NUMBER, 10) || 1;
+            const [major = 1, minor = 1, patch = 0] = resolvedVer.split('.').map(n => parseInt(n || '0', 10));
+            versionData.versionCode = (major * 10000) + (minor * 100) + (patch * 10) + runNum;
+          }
         } catch {}
         
         this.emitFile({
@@ -108,8 +126,9 @@ function versionGeneratorPlugin() {
           ...emittedFiles
         ]);
         
-        // Remove sw.js to prevent caching itself, and build-assets.json to avoid loop caching
+        // Remove sw.js, version.json, and build-assets.json to prevent stale update caching
         allAssets.delete('/sw.js');
+        allAssets.delete('/version.json');
         allAssets.delete('/build-assets.json');
 
         const manifestList = Array.from(allAssets);

@@ -1,18 +1,25 @@
 /**
  * In-App Smart Update Service for Anis Al-Qulub
- * Directly connected to published deployment: https://quramkrim20.netlify.app
- * Synchronized with Supabase Database & Netlify deployment for seamless APK & Web updates
- * Supports both Live OTA Hot Updates (Features & UI without re-downloading APK)
- * and Full APK Direct Downloads for Android APK users.
+ * Directly connected to published deployment: https://qurankrim20.netlify.app
+ * Synchronized with GitHub Releases, Netlify version.json, and Supabase database
+ * for unified Web & Android APK updates.
  */
 
 import { Capacitor } from '@capacitor/core';
 import { AdminService } from './adminService';
-import { getInstalledBuildNumber } from './appVersioning';
-import { GITHUB_RELEASE_APK_URL } from '../utils/apkConfig';
+import {
+  getInstalledAppInfo,
+  getCachedNativeAppInfo,
+  InstalledAppInfo
+} from './appVersioning';
+import {
+  GITHUB_RELEASE_APK_URL,
+  openExternalApkUrl
+} from '../utils/apkConfig';
 
 export const PUBLISHED_DOMAIN_URL = 'https://qurankrim20.netlify.app';
 export const FALLBACK_DOMAIN_URL = 'https://qurankrim20.netlify.app';
+export const GITHUB_RAW_VERSION_URL = 'https://raw.githubusercontent.com/azamfahd/qurankrim20/main/public/version.json';
 
 export interface AppVersionInfo {
   version: string;
@@ -34,40 +41,70 @@ export interface UpdateCheckResult {
   isHotUpdate: boolean;
   isApkUpdate: boolean;
   currentVersion: string;
+  currentBuildNumber: number | null;
   remoteVersion: string;
   details: AppVersionInfo | null;
 }
 
 export class AppUpdateService {
   private static readonly VERSION_ENDPOINTS = [
-    'https://raw.githubusercontent.com/azamfahd/qurankrim20/main/public/version.json',
     `${PUBLISHED_DOMAIN_URL}/version.json`,
-    `${FALLBACK_DOMAIN_URL}/version.json`,
-    'https://ais-pre-imufz5jbfygi72mp53f7ga-119789279212.europe-west2.run.app/version.json'
+    GITHUB_RAW_VERSION_URL
   ];
 
-  /**
-   * Get the current running application version
-   */
-  public static getCurrentVersion(): string {
-    if (!Capacitor.isNativePlatform()) {
-      const localHotVersion = localStorage.getItem('anis_hot_updated_version');
-      if (localHotVersion) {
-        return localHotVersion;
-      }
-      const localApkVersion = localStorage.getItem('anis_apk_installed_version');
-      if (localApkVersion) {
-        return localApkVersion;
-      }
+  private static sanitizeDownloadUrl(candidate?: string): string {
+    if (!candidate || typeof candidate !== 'string') return GITHUB_RELEASE_APK_URL;
+    const trimmed = candidate.trim();
+    if (!trimmed) return GITHUB_RELEASE_APK_URL;
+    if (trimmed.includes('quramkrim20.netlify.app')) {
+      return trimmed.replace(/quramkrim20\.netlify\.app/g, 'qurankrim20.netlify.app');
     }
-    if (typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__) {
-      return __APP_VERSION__;
-    }
-    return '1.1.1';
+    return trimmed;
   }
 
   /**
-   * Check if a remote version is newer than local version
+   * Synchronous best-known current application version (for initial render before async App.getInfo resolves).
+   */
+  public static getCurrentVersion(): string {
+    if (Capacitor.isNativePlatform()) {
+      const nativeInfo = getCachedNativeAppInfo();
+      if (nativeInfo?.versionName) {
+        return nativeInfo.versionName;
+      }
+    } else if (typeof localStorage !== 'undefined') {
+      const localHotVersion = localStorage.getItem('anis_hot_updated_version');
+      if (localHotVersion) {
+        return localHotVersion.replace(/^v/i, '').trim();
+      }
+    }
+    if (typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__) {
+      return String(__APP_VERSION__).replace(/^v/i, '').trim();
+    }
+    return '1.1.42';
+  }
+
+  /**
+   * Asynchronous version & build metadata lookup reading native Android App.getInfo() directly.
+   */
+  public static async getCurrentAppMetadata(): Promise<{
+    version: string;
+    buildNumber: number | null;
+    nativeInfo: InstalledAppInfo;
+  }> {
+    const nativeInfo = await getInstalledAppInfo();
+    const version = (Capacitor.isNativePlatform() && nativeInfo.versionName)
+      ? nativeInfo.versionName
+      : this.getCurrentVersion();
+
+    return {
+      version,
+      buildNumber: nativeInfo.buildNumber,
+      nativeInfo
+    };
+  }
+
+  /**
+   * Check if a remote version is strictly newer than local version (SemVer numeric comparison).
    */
   public static isNewer(local: string, remote: string): boolean {
     if (!local || !remote) return false;
@@ -89,74 +126,90 @@ export class AppUpdateService {
   }
 
   /**
-   * Fetch latest version info by checking both the published website (quramkrim20.netlify.app)
-   * and the cloud database (Supabase system_config) to ensure APK and Web are always in sync!
+   * Fetch latest version info checking Netlify version.json first (cache: 'no-store' + cache busting),
+   * then GitHub raw public/version.json, with Supabase system_config as secondary metadata.
    */
-  public static async fetchLatestVersionInfo(): Promise<AppVersionInfo | null> {
+  public static async fetchLatestVersionInfo(): Promise<{ info: AppVersionInfo | null; source: string }> {
     const cacheBuster = `t=${Date.now()}`;
     let jsonVersionInfo: AppVersionInfo | null = null;
+    let resolvedSource = 'none';
 
-    // 1. Fetch from published web endpoints
-    for (const endpoint of this.VERSION_ENDPOINTS) {
+    const endpoints = Capacitor.isNativePlatform()
+      ? this.VERSION_ENDPOINTS
+      : [...this.VERSION_ENDPOINTS, '/version.json'];
+
+    for (const endpoint of endpoints) {
       try {
         const url = endpoint.includes('?') ? `${endpoint}&${cacheBuster}` : `${endpoint}?${cacheBuster}`;
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 2500);
+        const timeoutId = setTimeout(() => controller.abort(), 4500);
         const res = await fetch(url, {
           cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' },
+          headers: { 'Cache-Control': 'no-cache, no-store', 'Pragma': 'no-cache' },
           signal: controller.signal
         });
         clearTimeout(timeoutId);
         if (res.ok) {
+          const contentType = (res.headers.get('content-type') || '').toLowerCase();
+          if (contentType.includes('text/html')) {
+            continue;
+          }
           const data: any = await res.json();
           if (data && data.version) {
+            const downloadUrl = this.sanitizeDownloadUrl(data.downloadUrl || data.updateUrl || GITHUB_RELEASE_APK_URL);
+            const updateUrl = this.sanitizeDownloadUrl(data.updateUrl || data.downloadUrl || GITHUB_RELEASE_APK_URL);
             jsonVersionInfo = {
-              version: data.version,
-              versionCode: data.versionCode || 1,
-              releaseDate: data.releaseDate || new Date().toISOString().split('T')[0],
+              version: String(data.version).replace(/^v/i, '').trim(),
+              versionCode: Number(data.versionCode) > 0 ? Number(data.versionCode) : undefined,
+              releaseDate: data.releaseDate || (data.apkUpdated ? String(data.apkUpdated).split('T')[0] : new Date().toISOString().split('T')[0]),
               updateType: data.updateType || 'smart',
               title: data.title || `تحديث جديد متاح (v${data.version})`,
               releaseNotes: data.releaseNotes || 'تحديث جديد يتضمن تحسينات للأداء واستقرار التنبيهات والأذكار.',
-              features: data.features || [
-                'مزامنة فورية ودائمة بين التطبيق والموقع الرسمي',
-                'تحسين استقرار تنبيهات الأذكار والأذان للعمل بدقة',
-                'تسريع التصفح والاستجابة الفورية للمصحف الشريف'
-              ],
-              updateUrl: data.updateUrl || data.downloadUrl || GITHUB_RELEASE_APK_URL,
-              downloadUrl: data.downloadUrl || data.updateUrl || GITHUB_RELEASE_APK_URL,
-              apkSize: data.apkSize || data.sizeFormatted || '20 MB',
-              sizeFormatted: data.sizeFormatted || data.apkSize || '20 MB',
+              features: Array.isArray(data.features) && data.features.length > 0
+                ? data.features
+                : [
+                    'مزامنة فورية ودائمة بين التطبيق والموقع الرسمي',
+                    'تحسين استقرار تنبيهات الأذكار والأذان للعمل بدقة',
+                    'تسريع التصفح والاستجابة الفورية للمصحف الشريف'
+                  ],
+              updateUrl,
+              downloadUrl,
+              apkSize: data.apkSize || data.sizeFormatted || 'APK رسمي',
+              sizeFormatted: data.sizeFormatted || data.apkSize || 'APK رسمي • تحميل وتثبيت مباشر',
               timestamp: data.timestamp || Date.now()
             };
+            resolvedSource = endpoint;
             break;
           }
         }
-      } catch (err) {
+      } catch {
         // Try next endpoint silently
       }
     }
 
-    // 2. Fetch remote version config from Supabase via AdminService
+    // Secondary metadata check from Supabase (only if newer than JSON or JSON unreachable)
     let supabaseVersionInfo: AppVersionInfo | null = null;
     try {
       const remoteConfig = await AdminService.getVersionConfig();
       if (remoteConfig && remoteConfig.latestVersion) {
+        const cleanRemoteVer = String(remoteConfig.latestVersion).replace(/^v/i, '').trim();
+        const safeApkUrl = this.sanitizeDownloadUrl(remoteConfig.apkDownloadUrl || GITHUB_RELEASE_APK_URL);
         supabaseVersionInfo = {
-          version: remoteConfig.latestVersion,
+          version: cleanRemoteVer,
+          versionCode: Number(remoteConfig.versionCode) > 0 ? Number(remoteConfig.versionCode) : undefined,
           releaseDate: remoteConfig.updatedAt ? remoteConfig.updatedAt.split('T')[0] : new Date().toISOString().split('T')[0],
           updateType: remoteConfig.forceUpdate ? 'both' : 'smart',
-          title: `تحديث متوفر من إدارة التطبيق (v${remoteConfig.latestVersion})`,
+          title: `تحديث متوفر من إدارة التطبيق (v${cleanRemoteVer})`,
           releaseNotes: remoteConfig.releaseNotes || 'تحديث دوري من إدارة التطبيق يتضمن تحسينات ومميزات جديدة.',
           features: [
             'تحديث فوري لجميع أقسام التطبيق بدون فقدان أي بيانات سابقة',
-            'مزامنة مباشرة مع الخادم الرسمي (quramkrim20.netlify.app)',
+            'مزامنة مباشرة مع الخادم الرسمي (qurankrim20.netlify.app)',
             'استقرار عالي في الأداء ودقة متناهية للبوصلة والتنبيهات'
           ],
-          updateUrl: remoteConfig.apkDownloadUrl || `${PUBLISHED_DOMAIN_URL}/app-release.apk`,
-          downloadUrl: remoteConfig.apkDownloadUrl || `${PUBLISHED_DOMAIN_URL}/app-release.apk`,
-          apkSize: '20 MB',
-          sizeFormatted: '20 MB • تحميل وتثبيت مباشر',
+          updateUrl: safeApkUrl,
+          downloadUrl: safeApkUrl,
+          apkSize: 'APK رسمي',
+          sizeFormatted: 'تحميل مباشر عبر GitHub Release',
           timestamp: remoteConfig.updatedAt ? new Date(remoteConfig.updatedAt).getTime() : Date.now()
         };
       }
@@ -164,37 +217,39 @@ export class AppUpdateService {
       console.warn('Supabase version check note:', e);
     }
 
-    // 3. Choose the freshest / newest version between static JSON and Supabase
     if (jsonVersionInfo && supabaseVersionInfo) {
       if (this.isNewer(jsonVersionInfo.version, supabaseVersionInfo.version)) {
-        return supabaseVersionInfo;
-      }
-      if (this.isNewer(supabaseVersionInfo.version, jsonVersionInfo.version)) {
-        return jsonVersionInfo;
-      }
-      // If same version number, pick the one with later timestamp
-      if ((supabaseVersionInfo.timestamp || 0) > (jsonVersionInfo.timestamp || 0)) {
         return {
-          ...jsonVersionInfo,
-          ...supabaseVersionInfo,
-          versionCode: jsonVersionInfo.versionCode,
-          updateUrl: jsonVersionInfo.updateUrl,
-          downloadUrl: jsonVersionInfo.downloadUrl,
-          features: jsonVersionInfo.features || supabaseVersionInfo.features
+          info: {
+            ...jsonVersionInfo,
+            ...supabaseVersionInfo,
+            versionCode: supabaseVersionInfo.versionCode ?? jsonVersionInfo.versionCode,
+            updateUrl: supabaseVersionInfo.updateUrl || jsonVersionInfo.updateUrl,
+            downloadUrl: supabaseVersionInfo.downloadUrl || jsonVersionInfo.downloadUrl
+          },
+          source: `${resolvedSource}+supabase`
         };
       }
-      return jsonVersionInfo;
+      return { info: jsonVersionInfo, source: resolvedSource };
     }
 
-    return jsonVersionInfo || supabaseVersionInfo || null;
+    if (jsonVersionInfo) {
+      return { info: jsonVersionInfo, source: resolvedSource };
+    }
+
+    if (supabaseVersionInfo) {
+      return { info: supabaseVersionInfo, source: 'supabase_system_config' };
+    }
+
+    return { info: null, source: 'none' };
   }
 
   /**
-   * Complete check comparing current installed version with remote version on the domain and Supabase
+   * Complete check comparing real installed versionName & versionCode with remote version.json.
    */
   public static async checkForUpdates(): Promise<UpdateCheckResult> {
-    const currentVer = this.getCurrentVersion();
-    const remoteInfo = await this.fetchLatestVersionInfo();
+    const { version: currentVer, buildNumber: currentBuildNumber } = await this.getCurrentAppMetadata();
+    const { info: remoteInfo } = await this.fetchLatestVersionInfo();
 
     if (!remoteInfo || !remoteInfo.version) {
       return {
@@ -202,26 +257,26 @@ export class AppUpdateService {
         isHotUpdate: false,
         isApkUpdate: false,
         currentVersion: currentVer,
+        currentBuildNumber,
         remoteVersion: currentVer,
         details: null
       };
     }
 
+    const isNative = Capacitor.isNativePlatform();
     const hasNewerVersion = this.isNewer(currentVer, remoteInfo.version);
-    const currentBuildNumber = await getInstalledBuildNumber();
     const remoteBuildNumber = Number(remoteInfo.versionCode);
     const hasNewerBuild = currentBuildNumber !== null &&
       Number.isSafeInteger(remoteBuildNumber) &&
       remoteBuildNumber > currentBuildNumber;
-    const isNative = Capacitor.isNativePlatform();
-    
-    // Check if there is a newer timestamp for features update even on same version
+
     const lastInstalledTimestamp = parseInt(localStorage.getItem('anis_last_update_ts') || '0', 10);
-    const hasNewerTimestamp = !isNative && remoteInfo.timestamp && remoteInfo.timestamp > lastInstalledTimestamp && lastInstalledTimestamp > 0;
+    const hasNewerTimestamp = !isNative &&
+      Boolean(remoteInfo.timestamp) &&
+      Number(remoteInfo.timestamp) > lastInstalledTimestamp &&
+      lastInstalledTimestamp > 0;
 
     const hasUpdate = hasNewerVersion || hasNewerBuild || Boolean(hasNewerTimestamp);
-    
-    // Determine update nature
     const updateType = remoteInfo.updateType || 'smart';
 
     return {
@@ -229,15 +284,16 @@ export class AppUpdateService {
       isHotUpdate: !isNative && updateType !== 'apk',
       isApkUpdate: isNative || Boolean(remoteInfo.updateUrl || remoteInfo.downloadUrl),
       currentVersion: currentVer,
+      currentBuildNumber,
       remoteVersion: remoteInfo.version,
       details: remoteInfo
     };
   }
 
   /**
-   * Performs Live In-App Hot Update (Over The Air):
+   * Performs Live In-App Hot Update (Over The Air) on Web/PWA only:
    * Synchronizes assets, clears outdated caches (preserving downloaded Quran & audio),
-   * fetches the latest app bundle directly from https://quramkrim20.netlify.app without re-downloading APK!
+   * fetches the latest app bundle directly from https://qurankrim20.netlify.app.
    */
   public static async applyInAppHotUpdate(
     onProgress?: (progress: number, statusText: string) => void
@@ -245,8 +301,7 @@ export class AppUpdateService {
     try {
       onProgress?.(15, 'الاتصال بخادم التحديثات الرسمي (qurankrim20.netlify.app)...');
 
-      // 1. Fetch latest build-assets.json if available
-      const domainsToTry = [PUBLISHED_DOMAIN_URL, FALLBACK_DOMAIN_URL];
+      const domainsToTry = [PUBLISHED_DOMAIN_URL];
       for (const domain of domainsToTry) {
         try {
           const manifestController = new AbortController();
@@ -279,14 +334,13 @@ export class AppUpdateService {
               break;
             }
           }
-        } catch (assetErr) {
+        } catch {
           // Try next domain
         }
       }
 
       onProgress?.(75, 'تحديث ذاكرة التطبيق السريعة وتنظيف النسخ السابقة...');
 
-      // Clean non-permanent asset caches (keeping downloaded Quran and audio intact!)
       if ('caches' in window) {
         try {
           const cacheKeys = await caches.keys();
@@ -298,7 +352,6 @@ export class AppUpdateService {
         } catch {}
       }
 
-      // 2. Notify Service Worker to refresh and check updates
       if ('serviceWorker' in navigator) {
         try {
           const reg = await navigator.serviceWorker.getRegistration();
@@ -311,8 +364,7 @@ export class AppUpdateService {
         } catch {}
       }
 
-      // 3. Update local stored version markers
-      const remoteInfo = await this.fetchLatestVersionInfo();
+      const { info: remoteInfo } = await this.fetchLatestVersionInfo();
       if (remoteInfo?.version) {
         localStorage.setItem('anis_hot_updated_version', remoteInfo.version);
         if (remoteInfo.timestamp) {
@@ -330,25 +382,14 @@ export class AppUpdateService {
   }
 
   /**
-   * Direct APK Download & Install linked to the published domain (quramkrim20.netlify.app)
+   * Direct APK Download linked to GitHub Release (requires Android user confirmation after download).
    */
   public static downloadApk(customUrl?: string): void {
-    const targetUrl = customUrl || GITHUB_RELEASE_APK_URL;
+    const targetUrl = this.sanitizeDownloadUrl(customUrl || GITHUB_RELEASE_APK_URL);
     try {
-      if (Capacitor.isNativePlatform()) {
-        window.open(targetUrl, '_system');
-      } else {
-        const a = document.createElement('a');
-        a.href = targetUrl;
-        a.download = 'أنيس القلوب - القرآن الذكي.apk';
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      }
+      void openExternalApkUrl(targetUrl);
     } catch {
-      window.open(targetUrl, '_blank');
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
     }
   }
 

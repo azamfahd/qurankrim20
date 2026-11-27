@@ -112,12 +112,21 @@ async function startServer() {
     return res.status(404).json({ error: "assetlinks.json not found" });
   });
 
-  // App & APK version endpoint for Service Worker live updates
-  app.get("/api/version", (req, res) => {
+  // App & APK version endpoint synced with public/version.json
+  app.get(["/api/version", "/api/system/version"], (req, res) => {
+    const versionFilePath = path.join(process.cwd(), "public", "version.json");
+    const githubApkUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk";
+    let versionJson: any = {};
+    try {
+      if (fs.existsSync(versionFilePath)) {
+        versionJson = JSON.parse(fs.readFileSync(versionFilePath, "utf-8"));
+      }
+    } catch {}
+
     const apkPath = path.join(process.cwd(), "public", "app-release.apk");
     let apkExists = false;
     let apkSize = 0;
-    let lastModified = new Date().toISOString();
+    let lastModified = versionJson.apkUpdated || new Date().toISOString();
 
     if (fs.existsSync(apkPath)) {
       apkExists = true;
@@ -126,34 +135,44 @@ async function startServer() {
       lastModified = stats.mtime.toISOString();
     }
 
-    const sizeFormatted = apkSize > 0 ? `${(apkSize / (1024 * 1024)).toFixed(2)} MB` : '1.6 MB';
+    const activeVersion = versionJson.version || "1.1.42";
+    const sizeFormatted = apkSize > 0
+      ? `${(apkSize / (1024 * 1024)).toFixed(2)} MB`
+      : (versionJson.sizeFormatted || "تحميل مباشر عبر GitHub Release");
 
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     res.json({
       name: "أنيس القلوب",
-      version: "1.1.0",
-      packageName: "app.azamfahd.qurankrim20.twa",
+      version: activeVersion,
+      versionCode: versionJson.versionCode,
+      packageName: "com.anisalqulub.app",
       updatedAt: lastModified,
+      downloadUrl: versionJson.downloadUrl || githubApkUrl,
+      updateUrl: versionJson.updateUrl || githubApkUrl,
       apk: {
-        available: apkExists,
-        version: "1.1.0",
+        available: true,
+        localFilePresent: apkExists,
+        version: activeVersion,
+        versionCode: versionJson.versionCode,
         size: apkSize,
-        sizeFormatted: sizeFormatted,
-        downloadUrl: "/app-release.apk",
-        releaseNotes: "تحسينات في سرعة التصفح والاستجابة وعمل المصواقيت دون اتصال."
+        sizeFormatted,
+        downloadUrl: versionJson.downloadUrl || githubApkUrl,
+        releaseNotes: versionJson.releaseNotes || "تحديث جديد لتطبيق أنيس القلوب."
       }
     });
   });
 
-  // Direct APK download routes with proper headers and encoding support
+  // Direct APK download routes with proper headers and GitHub Release redirect fallback
   app.get(["/app-release.apk", "/api/download-apk", encodeURI("/أنيس القلوب - رفيقك القرآني.apk")], (req, res) => {
     const apkPath = path.join(process.cwd(), "public", "app-release.apk");
     if (fs.existsSync(apkPath)) {
       res.setHeader("Content-Type", "application/vnd.android.package-archive");
       res.setHeader("Content-Disposition", 'attachment; filename="anis-al-qulub.apk"');
       res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
       return res.sendFile(apkPath);
     }
-    return res.status(404).json({ error: "APK file not found" });
+    return res.redirect(302, "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk");
   });
 
   // Adhan streaming & downloading proxy endpoint

@@ -11,6 +11,7 @@ export const OWNER_EMAIL = 'azamfahd25@gmail.com';
 export interface AppVersionConfig {
   currentVersion: string;
   latestVersion: string;
+  versionCode?: number;
   minSupportedVersion: string;
   apkDownloadUrl: string;
   forceUpdate: boolean;

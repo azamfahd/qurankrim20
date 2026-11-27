@@ -1,12 +1,39 @@
 // Centralized configuration and helpers for external APK downloading
 import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 
-export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.1';
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.42';
 
 export const GITHUB_RELEASE_APK_URL = 'https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk';
-export const NETLIFY_MIRROR_APK_URL = 'https://quramkrim20.netlify.app/app-release.apk';
+export const NETLIFY_MIRROR_APK_URL = 'https://qurankrim20.netlify.app/app-release.apk';
 
 const DEFAULT_FALLBACK_APK_URL = GITHUB_RELEASE_APK_URL;
+
+/**
+ * Opens an external APK download URL reliably on both Capacitor Android and web browsers.
+ */
+export async function openExternalApkUrl(targetUrl: string): Promise<void> {
+  const safeUrl = (targetUrl && targetUrl.trim().length > 0) ? targetUrl.trim() : DEFAULT_FALLBACK_APK_URL;
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await Browser.open({ url: safeUrl });
+      return;
+    } catch {
+      // Fallback to system browser if Capacitor Browser plugin fails
+    }
+    window.open(safeUrl, '_system', 'noopener,noreferrer');
+    return;
+  }
+
+  const a = document.createElement('a');
+  a.href = safeUrl;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
 
 /**
  * Gets the configured APK download URL.
@@ -18,7 +45,7 @@ const DEFAULT_FALLBACK_APK_URL = GITHUB_RELEASE_APK_URL;
 export function getApkDownloadUrl(): string {
   if (typeof window !== 'undefined') {
     const customUrl = localStorage.getItem('anis_custom_apk_url');
-    if (customUrl && customUrl.trim().length > 0) {
+    if (customUrl && customUrl.trim().length > 0 && !customUrl.includes('quramkrim20.netlify.app')) {
       return customUrl.trim();
     }
   }
@@ -53,16 +80,14 @@ export function triggerApkDownload(
   overrideUrl?: string
 ): void {
   const apkUrl = (overrideUrl && overrideUrl.trim().length > 0) ? overrideUrl.trim() : getApkDownloadUrl();
-  
+
   if (typeof window !== 'undefined') {
     if (apkUrl.startsWith('http://') || apkUrl.startsWith('https://')) {
-      // External link (GitHub Releases, Netlify CDN, Mirror)
-      window.open(apkUrl, Capacitor.isNativePlatform() ? '_system' : '_blank', 'noopener,noreferrer');
+      void openExternalApkUrl(apkUrl);
       if (onShowToast) {
-        onShowToast(`جاري فتح رابط تحميل حزمة الـ APK المعتمدة (v${version})...`, 'success');
+        onShowToast(`تم فتح رابط تنزيل حزمة APK الرسمية (v${version}). بعد التنزيل أكّد التثبيت في Android.`, 'info');
       }
     } else {
-      // Local path download
       const link = document.createElement('a');
       link.href = apkUrl;
       link.download = `أنيس القلوب - القرآن الذكي ${version}.apk`;
@@ -70,7 +95,7 @@ export function triggerApkDownload(
       link.click();
       document.body.removeChild(link);
       if (onShowToast) {
-        onShowToast(`جاري بدء تحميل ملف الـ APK المباشر (v${version})...`, 'success');
+        onShowToast(`جاري تنزيل ملف APK (v${version}). بعد التنزيل أكّد التثبيت في Android.`, 'info');
       }
     }
   }
