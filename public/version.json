@@ -1,17 +1,20 @@
 {
-  "version": "1.1.43",
+  "version": "1.1.44",
   "title": "تحديث جديد متوفر للتطبيق",
-  "releaseNotes": "إصلاح آلية اكتشاف تحديث Android. لمستخدمي النسخ السابقة: اختاروا تنزيل APK الكامل من GitHub وأكّدوا التثبيت في Android؛ تنزيل الملف وحده لا يثبت التحديث.",
-  "sizeFormatted": "95.6 MB • تحميل وتثبيت مباشر",
+  "releaseNotes": "تحديث جديد يتضمن المزامنة الهوائية الفورية داخل التطبيق وتحسينات الأداء والبوصلة.",
+  "sizeFormatted": "96.8 MB • تحميل وتثبيت مباشر",
   "downloadUrl": "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk",
-  "versionCode": 10573,
+  "versionCode": 10584,
   "updateUrl": "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk",
-  "timestamp": 1795803644892,
-  "apkUpdated": "2026-11-27T18:20:44.892Z",
+  "timestamp": 1796055924969,
+  "apkUpdated": "2026-11-30T16:25:24.969Z",
   "primaryUrl": "https://qurankrim20.netlify.app/app-release.apk",
   "mirrorUrl": "https://qurankrim20.netlify.app/app-release.apk",
   "features": [
-    "يقارن التطبيق رقم البناء المثبت فعليًا برقم بناء الإصدار المنشور.",
-    "لمستخدمي النسخ السابقة: استخدموا تنزيل APK الكامل وأكّدوا التثبيت عبر Android؛ لا تختاروا التحديث الهوائي القديم على Android."
-  ]
+    "وصول التحديثات الجديدة تلقائياً داخل التطبيق عبر الحزمة الهوائية (OTA) بدون متصفح.",
+    "لمستخدمي النسخ السابقة التي لم تدعم التحديث الهوائي بعد: حدّث APK مرة واحدة عبر GitHub لتفعيل التحديثات التلقائية."
+  ],
+  "otaSizeFormatted": "46.6 MB • تحديث هوائي مباشر",
+  "minNativeVersionCode": 10584,
+  "otaUrl": "https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip"
 }
