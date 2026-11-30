@@ -62,6 +62,8 @@ function versionGeneratorPlugin() {
         const publicDir = path.resolve(process.cwd(), 'public');
         const versionFile = path.join(publicDir, 'version.json');
         const defaultApkUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk";
+        const defaultOtaUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip";
+        const otaZipPath = path.resolve(process.cwd(), 'ota-bundle.zip');
         let versionData: Record<string, unknown> = {
           version: getReleaseVersion(),
           downloadUrl: defaultApkUrl,
@@ -77,13 +79,20 @@ function versionGeneratorPlugin() {
           // must never downgrade the version embedded in a new web/APK build.
           const resolvedVer = String(process.env.RELEASE_VERSION || versionData.version || getReleaseVersion()).replace(/^v/i, '').trim();
           versionData.version = resolvedVer;
+          if (!versionData.otaUrl && fs.existsSync(otaZipPath)) {
+            versionData.otaUrl = defaultOtaUrl;
+          }
           if (process.env.GITHUB_RUN_NUMBER) {
             const runNum = parseInt(process.env.GITHUB_RUN_NUMBER, 10) || 1;
             const [major = 1, minor = 1, patch = 0] = resolvedVer.split('.').map(n => parseInt(n || '0', 10));
-            versionData.versionCode = (major * 10000) + (minor * 100) + (patch * 10) + runNum;
+            const computedCode = (major * 10000) + (minor * 100) + (patch * 10) + runNum;
+            versionData.versionCode = computedCode;
+            if (!versionData.minNativeVersionCode) {
+              versionData.minNativeVersionCode = computedCode;
+            }
           }
         } catch {}
-        
+
         this.emitFile({
           type: 'asset',
           fileName: 'version.json',
@@ -185,8 +194,9 @@ export default defineConfig(({ mode }) => {
           'react-dom',
           'framer-motion',
           'lucide-react',
-          '@google/genai',
           '@supabase/supabase-js',
+          '@capacitor/core',
+          'dexie',
           'adhan'
         ]
       },

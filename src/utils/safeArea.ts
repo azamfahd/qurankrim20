@@ -23,29 +23,36 @@ export function initSafeAreaManager(): void {
       const isAndroid = /Android/i.test(navigator.userAgent);
       const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
 
-      // Measure current browser env() values using an invisible probe div
-      const probe = document.createElement('div');
-      probe.style.cssText = `
-        position: fixed;
-        top: 0;
-        left: 0;
-        width: 0;
-        height: 0;
-        padding-top: env(safe-area-inset-top, 0px);
-        padding-bottom: env(safe-area-inset-bottom, 0px);
-        padding-left: env(safe-area-inset-left, 0px);
-        padding-right: env(safe-area-inset-right, 0px);
-        visibility: hidden;
-        pointer-events: none;
-        z-index: -9999;
-      `;
-      document.body.appendChild(probe);
-      const computed = window.getComputedStyle(probe);
-      const envTop = parseFloat(computed.paddingTop) || 0;
-      const envBottom = parseFloat(computed.paddingBottom) || 0;
-      const envLeft = parseFloat(computed.paddingLeft) || 0;
-      const envRight = parseFloat(computed.paddingRight) || 0;
-      probe.remove();
+      let envTop = 0;
+      let envBottom = 0;
+      let envLeft = 0;
+      let envRight = 0;
+
+      // Only run DOM env() probe when running on mobile, standalone PWA, or native Capacitor
+      if (isCapacitor || isStandalone || isMobile) {
+        const probe = document.createElement('div');
+        probe.style.cssText = `
+          position: fixed;
+          top: 0;
+          left: 0;
+          width: 0;
+          height: 0;
+          padding-top: env(safe-area-inset-top, 0px);
+          padding-bottom: env(safe-area-inset-bottom, 0px);
+          padding-left: env(safe-area-inset-left, 0px);
+          padding-right: env(safe-area-inset-right, 0px);
+          visibility: hidden;
+          pointer-events: none;
+          z-index: -9999;
+        `;
+        document.body.appendChild(probe);
+        const computed = window.getComputedStyle(probe);
+        envTop = parseFloat(computed.paddingTop) || 0;
+        envBottom = parseFloat(computed.paddingBottom) || 0;
+        envLeft = parseFloat(computed.paddingLeft) || 0;
+        envRight = parseFloat(computed.paddingRight) || 0;
+        probe.remove();
+      }
 
       // Provide a clean top status bar safe inset for standalone/Capacitor/mobile environments
       // so battery, clock, and camera cutouts never overlap with the header
@@ -76,11 +83,12 @@ export function initSafeAreaManager(): void {
     }
   };
 
-  // Run on initial load
+  // Run after initial frame so style recalculation never delays splash handoff
+  const scheduleUpdate = () => requestAnimationFrame(updateSafeArea);
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', updateSafeArea);
+    document.addEventListener('DOMContentLoaded', scheduleUpdate, { once: true });
   } else {
-    updateSafeArea();
+    scheduleUpdate();
   }
 
   // Recalculate on screen resize or orientation change

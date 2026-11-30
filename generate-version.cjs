@@ -14,15 +14,23 @@ try {
   }
 } catch {}
 
-let pkg = { version: '1.1.1' };
+let pkg = { version: '1.1.42' };
 try {
   pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf-8'));
 } catch {}
 
 const runNumber = parseInt(process.env.GITHUB_RUN_NUMBER || '1', 10);
-const releaseVersion = process.env.RELEASE_VERSION || pkg.version || '1.1.1';
+const releaseVersion = process.env.RELEASE_VERSION || pkg.version || '1.1.42';
 const [major, minor, patch] = releaseVersion.split('.').map(n => parseInt(n || '0', 10));
 const versionCode = (major * 10000) + (minor * 100) + (patch * 10) + runNumber;
+
+// Preserve minimum compatible native shell versionCode across pure JS/UI OTA updates;
+// first OTA-enabled build (when existingData.minNativeVersionCode is absent) anchors to its versionCode.
+const envMinNative = parseInt(process.env.MIN_NATIVE_VERSION_CODE || '', 10);
+const existingMinNative = Number(existingData.minNativeVersionCode);
+const minNativeVersionCode = Number.isSafeInteger(envMinNative) && envMinNative > 0
+  ? envMinNative
+  : (Number.isSafeInteger(existingMinNative) && existingMinNative > 0 ? existingMinNative : versionCode);
 
 const apkPath = path.join(publicDir, 'app-release.apk');
 let sizeFormatted = existingData.sizeFormatted || '';
@@ -31,23 +39,36 @@ if (fs.existsSync(apkPath)) {
   sizeFormatted = `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB • تحميل وتثبيت مباشر`;
 }
 
+const otaZipPath = path.join(__dirname, 'ota-bundle.zip');
+let otaSizeFormatted = existingData.otaSizeFormatted || 'حزمة OTA سريعة';
+if (fs.existsSync(otaZipPath)) {
+  const otaBytes = fs.statSync(otaZipPath).size;
+  otaSizeFormatted = `${(otaBytes / (1024 * 1024)).toFixed(1)} MB • تحديث هوائي مباشر`;
+}
+
+const defaultApkUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk";
+const defaultOtaUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip";
+
 const versionData = {
   ...existingData,
   version: releaseVersion,
   sizeFormatted,
-  versionCode: versionCode,
-  updateUrl: process.env.VITE_APK_DOWNLOAD_URL || "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk",
-  downloadUrl: process.env.VITE_APK_DOWNLOAD_URL || "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk",
+  otaSizeFormatted,
+  versionCode,
+  minNativeVersionCode,
+  otaUrl: process.env.VITE_OTA_BUNDLE_URL || defaultOtaUrl,
+  updateUrl: process.env.VITE_APK_DOWNLOAD_URL || defaultApkUrl,
+  downloadUrl: process.env.VITE_APK_DOWNLOAD_URL || defaultApkUrl,
   primaryUrl: "https://qurankrim20.netlify.app/app-release.apk",
   mirrorUrl: "https://qurankrim20.netlify.app/app-release.apk",
-  releaseNotes: "إصلاح آلية اكتشاف تحديث Android. لمستخدمي النسخ السابقة: اختاروا تنزيل APK الكامل من GitHub وأكّدوا التثبيت في Android؛ تنزيل الملف وحده لا يثبت التحديث.",
+  releaseNotes: "تحديث جديد يتضمن المزامنة الهوائية الفورية داخل التطبيق وتحسينات الأداء والبوصلة.",
   features: [
-    "يقارن التطبيق رقم البناء المثبت فعليًا برقم بناء الإصدار المنشور.",
-    "لمستخدمي النسخ السابقة: استخدموا تنزيل APK الكامل وأكّدوا التثبيت عبر Android؛ لا تختاروا التحديث الهوائي القديم على Android."
+    "وصول التحديثات الجديدة تلقائياً داخل التطبيق عبر الحزمة الهوائية (OTA) بدون متصفح.",
+    "لمستخدمي النسخ السابقة التي لم تدعم التحديث الهوائي بعد: حدّث APK مرة واحدة عبر GitHub لتفعيل التحديثات التلقائية."
   ],
   timestamp: Date.now(),
   apkUpdated: new Date().toISOString()
 };
 
 fs.writeFileSync(versionFile, JSON.stringify(versionData, null, 2));
-console.log(`Generated public/version.json (v${versionData.version} - Code ${versionCode})`);
+console.log(`Generated public/version.json (v${versionData.version} - Code ${versionCode}, minNative ${minNativeVersionCode})`);

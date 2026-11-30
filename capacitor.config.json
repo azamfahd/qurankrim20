@@ -25,6 +25,16 @@
       "smallIcon": "ic_stat_icon_config_sample",
       "iconColor": "#10B981",
       "sound": "mishary.mp3"
+    },
+    "CapacitorUpdater": {
+      "autoUpdate": "off",
+      "statsUrl": "",
+      "resetWhenUpdate": true,
+      "autoDeletePrevious": true,
+      "autoDeleteFailed": true,
+      "appReadyTimeout": 10000,
+      "responseTimeout": 30,
+      "httpsOnly": true
     }
   }
 }

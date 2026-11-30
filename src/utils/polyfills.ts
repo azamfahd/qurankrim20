@@ -277,18 +277,25 @@ export function initPolyfills(): void {
   try {
     const root = document.documentElement;
 
-    // 2.1 Flexbox Gap Support Detection
-    const flexTest = document.createElement('div');
-    flexTest.style.cssText = 'display:flex;flex-direction:row;gap:1px;position:absolute;top:-9999px;opacity:0;';
-    flexTest.appendChild(document.createElement('div'));
-    flexTest.appendChild(document.createElement('div'));
-    document.body ? document.body.appendChild(flexTest) : root.appendChild(flexTest);
-    const isFlexGapSupported = flexTest.scrollHeight === 1 || flexTest.scrollWidth === 1 || flexTest.children[1].getBoundingClientRect().left - flexTest.children[0].getBoundingClientRect().right === 1;
-    flexTest.remove();
-
-    if (!isFlexGapSupported) {
-      root.classList.add('no-flex-gap');
-    }
+    // 2.1 Flexbox Gap Support Detection (deferred off critical startup path to prevent forced layout reflow)
+    const scheduleIdle = (window as any).requestIdleCallback || ((cb: () => void) => setTimeout(cb, 250));
+    scheduleIdle(() => {
+      try {
+        const flexTest = document.createElement('div');
+        flexTest.style.cssText = 'display:flex;flex-direction:row;gap:1px;position:absolute;top:-9999px;opacity:0;pointer-events:none;';
+        flexTest.appendChild(document.createElement('div'));
+        flexTest.appendChild(document.createElement('div'));
+        (document.body || root).appendChild(flexTest);
+        const isFlexGapSupported =
+          flexTest.scrollHeight === 1 ||
+          flexTest.scrollWidth === 1 ||
+          flexTest.children[1].getBoundingClientRect().left - flexTest.children[0].getBoundingClientRect().right === 1;
+        flexTest.remove();
+        if (!isFlexGapSupported) {
+          root.classList.add('no-flex-gap');
+        }
+      } catch {}
+    });
 
     // 2.2 Backdrop Filter Support Detection
     const isBackdropFilterSupported =

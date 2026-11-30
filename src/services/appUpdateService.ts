@@ -16,14 +16,22 @@ import {
   GITHUB_RELEASE_APK_URL,
   openExternalApkUrl
 } from '../utils/apkConfig';
+import {
+  isNativeOtaSupported,
+  downloadAndStageOtaUpdate,
+  activateStagedOtaBundle,
+  getStagedOtaBundle
+} from './nativeOtaService';
 
 export const PUBLISHED_DOMAIN_URL = 'https://qurankrim20.netlify.app';
 export const FALLBACK_DOMAIN_URL = 'https://qurankrim20.netlify.app';
 export const GITHUB_RAW_VERSION_URL = 'https://raw.githubusercontent.com/azamfahd/qurankrim20/main/public/version.json';
+export const GITHUB_RELEASE_OTA_URL = 'https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip';
 
 export interface AppVersionInfo {
   version: string;
   versionCode?: number;
+  minNativeVersionCode?: number;
   releaseDate?: string;
   updateType?: 'hot' | 'apk' | 'both' | 'smart';
   title?: string;
@@ -31,6 +39,8 @@ export interface AppVersionInfo {
   features?: string[];
   updateUrl?: string;
   downloadUrl?: string;
+  otaUrl?: string;
+  otaSizeFormatted?: string;
   apkSize?: string;
   sizeFormatted?: string;
   timestamp?: number;
@@ -39,7 +49,9 @@ export interface AppVersionInfo {
 export interface UpdateCheckResult {
   hasUpdate: boolean;
   isHotUpdate: boolean;
+  isNativeOta?: boolean;
   isApkUpdate: boolean;
+  requiresFullApk?: boolean;
   currentVersion: string;
   currentBuildNumber: number | null;
   remoteVersion: string;
@@ -145,7 +157,6 @@ export class AppUpdateService {
         const timeoutId = setTimeout(() => controller.abort(), 4500);
         const res = await fetch(url, {
           cache: 'no-store',
-          headers: { 'Cache-Control': 'no-cache, no-store', 'Pragma': 'no-cache' },
           signal: controller.signal
         });
         clearTimeout(timeoutId);
@@ -158,9 +169,11 @@ export class AppUpdateService {
           if (data && data.version) {
             const downloadUrl = this.sanitizeDownloadUrl(data.downloadUrl || data.updateUrl || GITHUB_RELEASE_APK_URL);
             const updateUrl = this.sanitizeDownloadUrl(data.updateUrl || data.downloadUrl || GITHUB_RELEASE_APK_URL);
+            const otaUrl = data.otaUrl ? this.sanitizeDownloadUrl(data.otaUrl) : undefined;
             jsonVersionInfo = {
               version: String(data.version).replace(/^v/i, '').trim(),
               versionCode: Number(data.versionCode) > 0 ? Number(data.versionCode) : undefined,
+              minNativeVersionCode: Number(data.minNativeVersionCode) > 0 ? Number(data.minNativeVersionCode) : undefined,
               releaseDate: data.releaseDate || (data.apkUpdated ? String(data.apkUpdated).split('T')[0] : new Date().toISOString().split('T')[0]),
               updateType: data.updateType || 'smart',
               title: data.title || `تحديث جديد متاح (v${data.version})`,
@@ -174,6 +187,8 @@ export class AppUpdateService {
                   ],
               updateUrl,
               downloadUrl,
+              otaUrl,
+              otaSizeFormatted: data.otaSizeFormatted || undefined,
               apkSize: data.apkSize || data.sizeFormatted || 'APK رسمي',
               sizeFormatted: data.sizeFormatted || data.apkSize || 'APK رسمي • تحميل وتثبيت مباشر',
               timestamp: data.timestamp || Date.now()
@@ -187,14 +202,17 @@ export class AppUpdateService {
       }
     }
 
-    // Secondary metadata check from Supabase (only if newer than JSON or JSON unreachable)
-    let supabaseVersionInfo: AppVersionInfo | null = null;
+    if (jsonVersionInfo) {
+      return { info: jsonVersionInfo, source: resolvedSource };
+    }
+
+    // Fallback metadata check from Supabase only when remote version.json endpoints were unreachable
     try {
       const remoteConfig = await AdminService.getVersionConfig();
       if (remoteConfig && remoteConfig.latestVersion) {
         const cleanRemoteVer = String(remoteConfig.latestVersion).replace(/^v/i, '').trim();
         const safeApkUrl = this.sanitizeDownloadUrl(remoteConfig.apkDownloadUrl || GITHUB_RELEASE_APK_URL);
-        supabaseVersionInfo = {
+        const supabaseVersionInfo: AppVersionInfo = {
           version: cleanRemoteVer,
           versionCode: Number(remoteConfig.versionCode) > 0 ? Number(remoteConfig.versionCode) : undefined,
           releaseDate: remoteConfig.updatedAt ? remoteConfig.updatedAt.split('T')[0] : new Date().toISOString().split('T')[0],
@@ -208,37 +226,15 @@ export class AppUpdateService {
           ],
           updateUrl: safeApkUrl,
           downloadUrl: safeApkUrl,
+          otaUrl: GITHUB_RELEASE_OTA_URL,
           apkSize: 'APK رسمي',
           sizeFormatted: 'تحميل مباشر عبر GitHub Release',
           timestamp: remoteConfig.updatedAt ? new Date(remoteConfig.updatedAt).getTime() : Date.now()
         };
+        return { info: supabaseVersionInfo, source: 'supabase_system_config' };
       }
     } catch (e) {
       console.warn('Supabase version check note:', e);
-    }
-
-    if (jsonVersionInfo && supabaseVersionInfo) {
-      if (this.isNewer(jsonVersionInfo.version, supabaseVersionInfo.version)) {
-        return {
-          info: {
-            ...jsonVersionInfo,
-            ...supabaseVersionInfo,
-            versionCode: supabaseVersionInfo.versionCode ?? jsonVersionInfo.versionCode,
-            updateUrl: supabaseVersionInfo.updateUrl || jsonVersionInfo.updateUrl,
-            downloadUrl: supabaseVersionInfo.downloadUrl || jsonVersionInfo.downloadUrl
-          },
-          source: `${resolvedSource}+supabase`
-        };
-      }
-      return { info: jsonVersionInfo, source: resolvedSource };
-    }
-
-    if (jsonVersionInfo) {
-      return { info: jsonVersionInfo, source: resolvedSource };
-    }
-
-    if (supabaseVersionInfo) {
-      return { info: supabaseVersionInfo, source: 'supabase_system_config' };
     }
 
     return { info: null, source: 'none' };
@@ -255,7 +251,9 @@ export class AppUpdateService {
       return {
         hasUpdate: false,
         isHotUpdate: false,
+        isNativeOta: false,
         isApkUpdate: false,
+        requiresFullApk: false,
         currentVersion: currentVer,
         currentBuildNumber,
         remoteVersion: currentVer,
@@ -270,19 +268,61 @@ export class AppUpdateService {
       Number.isSafeInteger(remoteBuildNumber) &&
       remoteBuildNumber > currentBuildNumber;
 
+    const minNativeCode = Number(remoteInfo.minNativeVersionCode);
+    const hasMinNativeConstraint = Number.isSafeInteger(minNativeCode) && minNativeCode > 0;
+    const nativeSupportsOtaPlugin = isNativeOtaSupported();
+    const hasOtaPackage = Boolean(remoteInfo.otaUrl);
+    const isNativeShellCompatibleForOta = currentBuildNumber !== null && (
+      !hasMinNativeConstraint || currentBuildNumber >= minNativeCode
+    );
+
+    const updateType = remoteInfo.updateType || 'smart';
+
+    if (isNative) {
+      const canUseNativeOta =
+        nativeSupportsOtaPlugin &&
+        hasOtaPackage &&
+        isNativeShellCompatibleForOta;
+
+      // Full APK is required if minNativeVersionCode is unmet, OTA isn't available for this release, or updateType is 'apk'
+      const requiresFullApk =
+        (hasMinNativeConstraint && currentBuildNumber !== null && currentBuildNumber < minNativeCode) ||
+        (updateType === 'apk' && (hasNewerVersion || hasNewerBuild)) ||
+        (!canUseNativeOta && (hasNewerVersion || hasNewerBuild));
+
+      const isNativeOta =
+        !requiresFullApk &&
+        hasNewerVersion &&
+        canUseNativeOta;
+
+      const hasUpdate = requiresFullApk || isNativeOta;
+
+      return {
+        hasUpdate,
+        isHotUpdate: isNativeOta,
+        isNativeOta,
+        isApkUpdate: requiresFullApk || isNativeOta,
+        requiresFullApk,
+        currentVersion: currentVer,
+        currentBuildNumber,
+        remoteVersion: remoteInfo.version,
+        details: remoteInfo
+      };
+    }
+
     const lastInstalledTimestamp = parseInt(localStorage.getItem('anis_last_update_ts') || '0', 10);
-    const hasNewerTimestamp = !isNative &&
-      Boolean(remoteInfo.timestamp) &&
+    const hasNewerTimestamp = Boolean(remoteInfo.timestamp) &&
       Number(remoteInfo.timestamp) > lastInstalledTimestamp &&
       lastInstalledTimestamp > 0;
 
     const hasUpdate = hasNewerVersion || hasNewerBuild || Boolean(hasNewerTimestamp);
-    const updateType = remoteInfo.updateType || 'smart';
 
     return {
       hasUpdate,
-      isHotUpdate: !isNative && updateType !== 'apk',
-      isApkUpdate: isNative || Boolean(remoteInfo.updateUrl || remoteInfo.downloadUrl),
+      isHotUpdate: updateType !== 'apk',
+      isNativeOta: false,
+      isApkUpdate: Boolean(remoteInfo.updateUrl || remoteInfo.downloadUrl),
+      requiresFullApk: false,
       currentVersion: currentVer,
       currentBuildNumber,
       remoteVersion: remoteInfo.version,
@@ -291,13 +331,25 @@ export class AppUpdateService {
   }
 
   /**
-   * Performs Live In-App Hot Update (Over The Air) on Web/PWA only:
-   * Synchronizes assets, clears outdated caches (preserving downloaded Quran & audio),
-   * fetches the latest app bundle directly from https://qurankrim20.netlify.app.
+   * Performs Live In-App Hot Update (Native OTA zip inside Android APK via CapacitorUpdater,
+   * or Web/PWA cache sync on browsers).
    */
   public static async applyInAppHotUpdate(
-    onProgress?: (progress: number, statusText: string) => void
+    onProgress?: (progress: number, statusText: string) => void,
+    targetDetails?: AppVersionInfo | null
   ): Promise<boolean> {
+    if (Capacitor.isNativePlatform() && isNativeOtaSupported()) {
+      const resolvedInfo = targetDetails || (await this.fetchLatestVersionInfo()).info;
+      const otaUrl = resolvedInfo?.otaUrl || GITHUB_RELEASE_OTA_URL;
+      const targetVersion = resolvedInfo?.version || this.getCurrentVersion();
+      const result = await downloadAndStageOtaUpdate(otaUrl, targetVersion, onProgress);
+      if (result.success) {
+        window.dispatchEvent(new CustomEvent('app-update-completed', { detail: { version: targetVersion, nativeOta: true } }));
+        return true;
+      }
+      return false;
+    }
+
     try {
       onProgress?.(15, 'الاتصال بخادم التحديثات الرسمي (qurankrim20.netlify.app)...');
 
@@ -394,9 +446,16 @@ export class AppUpdateService {
   }
 
   /**
-   * Reload the application cleanly to apply hot updates
+   * Reload the application cleanly to apply hot / Native OTA updates immediately
    */
   public static reloadApp(): void {
+    if (Capacitor.isNativePlatform() && isNativeOtaSupported()) {
+      const staged = getStagedOtaBundle();
+      if (staged?.bundleId) {
+        void activateStagedOtaBundle(staged.bundleId);
+        return;
+      }
+    }
     try {
       sessionStorage.setItem('anis_update_applied', 'true');
       window.location.reload();

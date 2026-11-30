@@ -117,14 +117,29 @@ jobs:
           }
           mkdir -p public
           cp "$APK" public/app-release.apk
+          rm -f ota-bundle.zip
+          python3 - <<'PY'
+          import os, zipfile
+          with zipfile.ZipFile('ota-bundle.zip', 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+              for root, _, files in os.walk('dist'):
+                  for name in files:
+                      if name in ('server.cjs', 'server.cjs.map') or name.endswith(('.map', '.apk')):
+                          continue
+                      full = os.path.join(root, name)
+                      rel = os.path.relpath(full, 'dist').replace('\\', '/')
+                      zf.write(full, rel)
+          PY
+          test -s ota-bundle.zip || { echo "Expected OTA bundle zip not found: ota-bundle.zip"; exit 1; }
           node generate-version.cjs
           echo "Verified Release APK certificate SHA-256: $APK_CERT"
 
-      - name: Upload signed APK artifact
+      - name: Upload signed APK and OTA bundle artifacts
         uses: actions/upload-artifact@v4
         with:
           name: AnisAlQulub-Android-APK
-          path: public/app-release.apk
+          path: |
+            public/app-release.apk
+            ota-bundle.zip
           if-no-files-found: error
 
       - name: Create or update public GitHub Release
@@ -134,10 +149,12 @@ jobs:
           tag_name: latest
           name: "أنيس القلوب - أحدث إصدار APK"
           body: |
-            نسخة Android Release موقّعة بالمفتاح الدائم. حدّث التطبيق من داخل التطبيق أو نزّل APK من الأصول أدناه.
+            نسخة Android Release موقّعة بالمفتاح الدائم مع حزمة التحديث الهوائي الفوري (ota-bundle.zip). حدّث التطبيق من داخل التطبيق مباشرة.
           draft: false
           prerelease: false
-          files: public/app-release.apk
+          files: |
+            public/app-release.apk
+            ota-bundle.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

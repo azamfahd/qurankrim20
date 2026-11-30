@@ -1190,17 +1190,6 @@ export class AdhanAudioEngine {
         } catch {}
       }
       currentMuezzinId = currentMuezzinId || 'mishary';
-      const soundFileName = `${currentMuezzinId}.mp3`;
-
-      const schedule30Days = [];
-      const today = new Date();
-
-      for (let i = 0; i < 30; i++) {
-        const d = new Date(today);
-        d.setDate(today.getDate() + i);
-        const daySchedule = calculateAccuratePrayerTimes(location, d, methodName);
-        schedule30Days.push(daySchedule);
-      }
 
       let isAdhanEnabled = true;
       let prayerToggles = {
@@ -1238,6 +1227,31 @@ export class AdhanAudioEngine {
         }
       } catch {}
 
+      const today = new Date();
+      const dateKey = `${today.getFullYear()}-${today.getMonth() + 1}-${today.getDate()}`;
+      const locKey = location && typeof location.latitude === 'number' && typeof location.longitude === 'number'
+        ? `${location.latitude.toFixed(3)},${location.longitude.toFixed(3)}`
+        : 'default';
+      const syncSig = `${dateKey}|${locKey}|${methodName}|${currentMuezzinId}|${isAdhanEnabled}|${prayerToggles.fajr},${prayerToggles.dhuhr},${prayerToggles.asr},${prayerToggles.maghrib},${prayerToggles.isha}|${Capacitor.isNativePlatform() ? 'n' : 'w'}`;
+
+      if (
+        (this as any)._lastPrayerSyncSig === syncSig ||
+        (localStorage.getItem('anis_offline_prayer_sig') === syncSig &&
+          !!localStorage.getItem('anis_offline_prayer_schedules'))
+      ) {
+        (this as any)._lastPrayerSyncSig = syncSig;
+        return true;
+      }
+
+      const schedule30Days = [];
+
+      for (let i = 0; i < 30; i++) {
+        const d = new Date(today);
+        d.setDate(today.getDate() + i);
+        const daySchedule = calculateAccuratePrayerTimes(location, d, methodName);
+        schedule30Days.push(daySchedule);
+      }
+
       if (Capacitor.isNativePlatform()) {
         try {
           await NativeNotificationService.syncChannelsWithActiveSettings(currentMuezzinId);
@@ -1253,6 +1267,9 @@ export class AdhanAudioEngine {
           }
 
           if (!isAdhanEnabled) {
+            localStorage.setItem('anis_offline_prayer_schedules', JSON.stringify(schedule30Days));
+            localStorage.setItem('anis_offline_prayer_sig', syncSig);
+            (this as any)._lastPrayerSyncSig = syncSig;
             console.info('[AdhanAudioEngine] Adhan is disabled in settings; cancelled existing scheduled alarms.');
             return;
           }
@@ -1299,6 +1316,8 @@ export class AdhanAudioEngine {
       }
 
       localStorage.setItem('anis_offline_prayer_schedules', JSON.stringify(schedule30Days));
+      localStorage.setItem('anis_offline_prayer_sig', syncSig);
+      (this as any)._lastPrayerSyncSig = syncSig;
 
       if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
         navigator.serviceWorker.controller.postMessage({

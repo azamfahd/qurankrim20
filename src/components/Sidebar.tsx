@@ -95,7 +95,9 @@ export const Sidebar = React.memo<SidebarProps>(({
       } catch {}
     };
 
-    void refreshVersionDisplay();
+    if (isOpen) {
+      void refreshVersionDisplay();
+    }
 
     const handleUpdateCompleted = (e: any) => {
       const newVer = e?.detail?.version || AppUpdateService.getCurrentVersion();
@@ -126,7 +128,7 @@ export const Sidebar = React.memo<SidebarProps>(({
       window.removeEventListener('app-update-completed', handleUpdateCompleted);
       window.removeEventListener('app-update-available', handleUpdateAvailable);
     };
-  }, []);
+  }, [isOpen]);
 
   React.useEffect(() => {
     const checkStandalone = () => {

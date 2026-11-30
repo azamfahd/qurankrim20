@@ -1,13 +1,10 @@
 import React, { useState, useRef, useEffect, useCallback, Suspense } from "react";
+import { Capacitor } from "@capacitor/core";
 import Header from "./components/Header";
 import { EmotionForm } from "./components/EmotionForm";
-import { ResultCard } from "./components/ResultCard";
 import { Toast, ToastType } from "./components/Toast";
-import { GlobalDownloadOverlay } from "./components/GlobalDownloadOverlay";
-import { Sidebar } from "./components/Sidebar";
 import { DailyVerse } from "./components/DailyVerse";
 import { PrayerTimesWidget } from "./components/PrayerTimesWidget";
-import { AdhanNotificationBanner } from "./components/AdhanNotificationBanner";
 import {
   calculateAccuratePrayerTimes,
   AdhanAudioEngine,
@@ -15,11 +12,6 @@ import {
   MUEZZINS_LIST,
 } from "./services/adhanService";
 import { LocationService } from "./services/locationService";
-import { LocationPromptBanner } from "./components/LocationPromptBanner";
-import { InstallPrompt } from "./components/InstallPrompt";
-import { ApkUpdateBanner } from "./components/ApkUpdateBanner";
-import { UpdateNotifier } from "./components/UpdateNotifier";
-import { QuranChatSession } from "./services/geminiService";
 import { SupabaseService } from "./services/supabaseService";
 import { SyncService } from "./services/syncService";
 import { LocalDatabaseService } from "./db/localDb";
@@ -57,20 +49,87 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
-import { APP_VERSION, triggerApkDownload } from "./utils/apkConfig";
-import { ApkVersionInfo } from "./components/ApkUpdateBanner";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { lazyWithRetry } from "./utils/lazyWithRetry";
 import { sortSessionsNewestFirst } from "./utils/sessionUtils";
 import { DhikrReminderService, DEFAULT_DHIKR_SETTINGS } from "./services/dhikrReminderService";
-import { DhikrFloatingBanner } from "./components/DhikrFloatingBanner";
 import { AppStatePreservation } from "./services/appStatePreservation";
-import { NativeNotificationService } from "./services/nativeNotificationService";
-import { PermissionsBanner } from "./components/PermissionsBanner";
-import { StartupPermissionOnboarding } from "./components/StartupPermissionOnboarding";
 import { appEventBus } from "./services/appEventBus";
 
-// Lazy loaded modals for performance optimization with auto-retry on app updates
+// Lazy loaded secondary shell overlays & native-only banners
+const Sidebar = lazyWithRetry(
+  () => import("./components/Sidebar").then((m) => ({ default: m.Sidebar })),
+  "Sidebar"
+);
+const GlobalDownloadOverlay = lazyWithRetry(
+  () =>
+    import("./components/GlobalDownloadOverlay").then((m) => ({
+      default: m.GlobalDownloadOverlay,
+    })),
+  "GlobalDownloadOverlay"
+);
+const LocationPromptBanner = lazyWithRetry(
+  () =>
+    import("./components/LocationPromptBanner").then((m) => ({
+      default: m.LocationPromptBanner,
+    })),
+  "LocationPromptBanner"
+);
+const InstallPrompt = lazyWithRetry(
+  () =>
+    import("./components/InstallPrompt").then((m) => ({
+      default: m.InstallPrompt,
+    })),
+  "InstallPrompt"
+);
+const UpdateNotifier = lazyWithRetry(
+  () =>
+    import("./components/UpdateNotifier").then((m) => ({
+      default: m.UpdateNotifier,
+    })),
+  "UpdateNotifier"
+);
+const DhikrFloatingBanner = lazyWithRetry(
+  () =>
+    import("./components/DhikrFloatingBanner").then((m) => ({
+      default: m.DhikrFloatingBanner,
+    })),
+  "DhikrFloatingBanner"
+);
+const BroadcastBanner = lazyWithRetry(
+  () =>
+    import("./components/BroadcastBanner").then((m) => ({
+      default: m.BroadcastBanner,
+    })),
+  "BroadcastBanner"
+);
+const PermissionsBanner = lazyWithRetry(
+  () =>
+    import("./components/PermissionsBanner").then((m) => ({
+      default: m.PermissionsBanner,
+    })),
+  "PermissionsBanner"
+);
+const StartupPermissionOnboarding = lazyWithRetry(
+  () =>
+    import("./components/StartupPermissionOnboarding").then((m) => ({
+      default: m.StartupPermissionOnboarding,
+    })),
+  "StartupPermissionOnboarding"
+);
+
+// Lazy loaded heavy components & modals so initial home screen bundle stays lightweight
+const ResultCard = lazyWithRetry(
+  () => import("./components/ResultCard").then((m) => ({ default: m.ResultCard })),
+  "ResultCard"
+);
+const AdhanNotificationBanner = lazyWithRetry(
+  () =>
+    import("./components/AdhanNotificationBanner").then((m) => ({
+      default: m.AdhanNotificationBanner,
+    })),
+  "AdhanNotificationBanner"
+);
 const SettingsModal = lazyWithRetry(
   () => import("./components/SettingsModal"),
   "SettingsModal"
@@ -151,7 +210,6 @@ const OwnerAdminModal = lazyWithRetry(
   () => import("./components/OwnerAdminModal"),
   "OwnerAdminModal"
 );
-import { BroadcastBanner } from "./components/BroadcastBanner";
 
 const ModalSuspenseFallback = () => null;
 
@@ -246,6 +304,8 @@ const App: React.FC = () => {
   ).current;
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [sidebarMounted, setSidebarMounted] = useState(false);
+  const [mountDeferredShell, setMountDeferredShell] = useState(false);
   const [isOwnerModalOpen, setIsOwnerModalOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(
     () => initialPreservedState?.activeView === "settings"
@@ -328,8 +388,6 @@ const App: React.FC = () => {
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(
     () => initialPreservedState?.activeView === "feedback"
   );
-  const [apkUpdateInfo, setApkUpdateInfo] = useState<ApkVersionInfo | null>(null);
-  const [isApkUpdateBannerOpen, setIsApkUpdateBannerOpen] = useState(false);
   const [hijriOffset, setHijriOffset] = useState<number>(() => {
     try {
       const saved = localStorage.getItem("anis_hijri_offset");
@@ -422,32 +480,36 @@ const App: React.FC = () => {
     return () => unsub();
   }, []);
 
-  // Live Accurate Adhan & Dhikr Initialization (non-blocking)
+  // Live Accurate Adhan & Dhikr Initialization (non-blocking, deferred past first paint)
   useEffect(() => {
     AdhanAudioEngine.setupInteractionAudioUnlock();
+    let idleId: number | null = null;
+    let shellTimer: ReturnType<typeof setTimeout> | null = null;
+
+    if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+      idleId = (window as any).requestIdleCallback(
+        () => setMountDeferredShell(true),
+        { timeout: 350 }
+      );
+    } else {
+      shellTimer = setTimeout(() => setMountDeferredShell(true), 250);
+    }
+
     const dhikrTimer = setTimeout(() => {
       DhikrReminderService.init(settingsRef.current.dhikrReminderSettings);
-    }, 800);
+    }, 1500);
     const seedTimer = setTimeout(() => {
-      AdhanOfflineManager.seedLocalAssets(settingsRef.current.adhanSettings);
-    }, 3500);
+      if (settingsRef.current.adhanSettings?.enabled || Capacitor.isNativePlatform()) {
+        AdhanOfflineManager.seedLocalAssets(settingsRef.current.adhanSettings);
+      }
+    }, 4500);
     return () => {
+      if (idleId !== null && "cancelIdleCallback" in window) {
+        (window as any).cancelIdleCallback(idleId);
+      }
+      if (shellTimer !== null) clearTimeout(shellTimer);
       clearTimeout(dhikrTimer);
       clearTimeout(seedTimer);
-    };
-  }, []);
-
-  // Smart Radar Automatic & Manual Update Checker is managed uniformly by UpdateNotifier and AppUpdateService
-  useEffect(() => {
-    // Keep APK update listener for service worker background push
-    const handleApkUpdateEvent = (e: any) => {
-      if (e?.detail?.version) {
-        // Handled via AppUpdateService
-      }
-    };
-    window.addEventListener("app-update-available", handleApkUpdateEvent);
-    return () => {
-      window.removeEventListener("app-update-available", handleApkUpdateEvent);
     };
   }, []);
 
@@ -663,24 +725,34 @@ const App: React.FC = () => {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
-  // Initialize Dexie IndexedDB Local Storage, SQLite Native bridge, and register auto-sync listeners ONCE
+  // Initialize Dexie IndexedDB Local Storage, SQLite Native bridge, and auto-sync after first paint
   useEffect(() => {
-    LocalDatabaseService.init()
-      .then(async () => {
-        const localSessions = await LocalDatabaseService.getAllSessions();
-        if (localSessions && localSessions.length > 0) {
-          setSessions(sortSessionsNewestFirst(localSessions));
-        }
-      })
-      .catch((err) => {
-        console.warn("Local database initialization notice:", err);
-      });
+    const startLocalDbAndSync = () => {
+      LocalDatabaseService.init()
+        .then(async () => {
+          const localSessions = await LocalDatabaseService.getAllSessions();
+          if (localSessions && localSessions.length > 0) {
+            setSessions(sortSessionsNewestFirst(localSessions));
+          }
+        })
+        .catch((err) => {
+          console.warn("Local database initialization notice:", err);
+        });
 
-    // Start auto-sync on network reconnect & app visibility
-    SyncService.initAutoSync(
-      () => settingsRef.current.uid,
-      () => settingsRef.current
-    );
+      SyncService.initAutoSync(
+        () => settingsRef.current.uid,
+        () => settingsRef.current
+      );
+    };
+
+    if (typeof (window as any).requestIdleCallback === "function") {
+      const idleId = (window as any).requestIdleCallback(startLocalDbAndSync, {
+        timeout: 600,
+      });
+      return () => (window as any).cancelIdleCallback?.(idleId);
+    }
+    const timerId = window.setTimeout(startLocalDbAndSync, 400);
+    return () => window.clearTimeout(timerId);
   }, []);
 
   // Continuously persist the current active view and detailed sub-state
@@ -754,7 +826,6 @@ const App: React.FC = () => {
     // 3. Close open modal or sidebar step by step
     if (isLocationModalOpen) { setIsLocationModalOpen(false); return true; }
     if (isInstallModalOpen) { setIsInstallModalOpen(false); return true; }
-    if (isApkUpdateBannerOpen) { setIsApkUpdateBannerOpen(false); return true; }
     if (isFeedbackOpen) { setIsFeedbackOpen(false); return true; }
     if (isAboutOpen) { setIsAboutOpen(false); return true; }
     if (isDhikrReminderOpen) { setIsDhikrReminderOpen(false); return true; }
@@ -779,7 +850,11 @@ const App: React.FC = () => {
 
   // Register Capacitor App State listeners and Android Hardware Back Button logic ONCE
   useEffect(() => {
-    NativeNotificationService.initNativeListeners();
+    if (Capacitor.isNativePlatform()) {
+      import("./services/nativeNotificationService")
+        .then(({ NativeNotificationService }) => NativeNotificationService.initNativeListeners())
+        .catch(() => {});
+    }
 
     const handleShowToastEvent = (e: any) => {
       const detail = e?.detail;
@@ -845,7 +920,7 @@ const App: React.FC = () => {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  const chatSessionRef = useRef<QuranChatSession | null>(null);
+  const chatSessionRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const prevMessagesLengthRef = useRef<number>(messages.length);
 
@@ -855,6 +930,10 @@ const App: React.FC = () => {
   useEffect(() => {
     const initLoad = async (uid: string, isLogged: boolean, user?: any) => {
       const currentSettings = settingsRef.current;
+      const currentStripped = JSON.stringify({
+        ...currentSettings,
+        lastUpdated: undefined,
+      });
       const loadedSettings = await SyncService.loadSettings(uid, currentSettings);
 
       // Get saved local location fallback if present
@@ -869,6 +948,13 @@ const App: React.FC = () => {
         isLoggedIn: isLogged,
         uid: isLogged ? uid : undefined,
         location: currentSettings.location || savedLocObj,
+      };
+
+      const applyIfChanged = (nextSettings: UserSettings, stripped: string) => {
+        lastSavedSettingsRef.current = stripped;
+        if (stripped !== currentStripped) {
+          setSettings(nextSettings);
+        }
       };
 
       if (loadedSettings) {
@@ -887,50 +973,55 @@ const App: React.FC = () => {
           apiKey: effectiveApiKey,
           location: effectiveLocation,
         };
-        // If logged in via Google/Account, default to 'gemini-3.6-flash' if no model was set
         if (isLogged && !finalSettings.model) {
           finalSettings.model = "gemini-3.6-flash";
         } else if (!isLogged && !finalSettings.model) {
-          // Default for guest visitors is 'gemini-3.5-flash' (speed & high stability)
           finalSettings.model = "gemini-3.5-flash";
         }
-        setSettings(finalSettings);
-        lastSavedSettingsRef.current = JSON.stringify({
+        const nextStripped = JSON.stringify({
           ...finalSettings,
           lastUpdated: undefined,
         });
+        applyIfChanged(finalSettings, nextStripped);
       } else if (isLogged) {
-        // Initialize user doc if it doesn't exist (only for logged in users)
         finalSettings = {
           ...finalSettings,
           username:
             user?.user_metadata?.full_name || currentSettings.username || "مستخدم",
           email: user?.email || "",
           photoURL: user?.user_metadata?.avatar_url || "",
-          model: "gemini-3.6-flash", // Default for Google account (the latest 3.6 generation)
+          model: "gemini-3.6-flash",
           lastUpdated: new Date().toISOString(),
         };
-        await SyncService.saveSettings(uid, finalSettings);
-        setSettings(finalSettings);
-        lastSavedSettingsRef.current = JSON.stringify({
+        const nextStripped = JSON.stringify({
           ...finalSettings,
           lastUpdated: undefined,
         });
+        lastSavedSettingsRef.current = nextStripped;
+        await SyncService.saveSettings(uid, finalSettings);
+        if (nextStripped !== currentStripped) {
+          setSettings(finalSettings);
+        }
       } else {
-        // Option 1: Store guest user in Supabase immediately so administrators can track temporary visitors
         finalSettings = {
           ...finalSettings,
           username: currentSettings.username || "زائر مؤقت",
-          email: "guest@anis.local",
-          model: "gemini-3.5-flash", // Default for visitors (fast, stable, seamless)
+          email: currentSettings.email || "guest@anis.local",
+          model: currentSettings.model || "gemini-3.5-flash",
           lastUpdated: new Date().toISOString(),
         };
-        await SyncService.saveSettings(uid, finalSettings);
-        setSettings(finalSettings);
-        lastSavedSettingsRef.current = JSON.stringify({
+        const nextStripped = JSON.stringify({
           ...finalSettings,
           lastUpdated: undefined,
         });
+        lastSavedSettingsRef.current = nextStripped;
+        if (sessionStorage.getItem("anis_guest_synced") !== uid) {
+          sessionStorage.setItem("anis_guest_synced", uid);
+          await SyncService.saveSettings(uid, finalSettings);
+        }
+        if (nextStripped !== currentStripped) {
+          setSettings(finalSettings);
+        }
       }
 
       const loadedSessions = await SyncService.loadSessions(uid, finalSettings);
@@ -993,52 +1084,52 @@ const App: React.FC = () => {
     };
   }, []);
 
-  // Automatic Intelligent Location Detection for any visitor/user on startup
+  // Automatic Intelligent Location Detection deferred past initial frame
   useEffect(() => {
     let isMounted = true;
 
-    // Auto-detect immediately without requiring user to press any button
-    LocationService.detectLocationWithDetails(false)
-      .then((details) => {
-        if (!isMounted || !details.location) return;
+    const locTimer = window.setTimeout(() => {
+      if (!isMounted) return;
+      LocationService.detectLocationWithDetails(false)
+        .then((details) => {
+          if (!isMounted || !details.location) return;
 
-        const detectedLocation = details.location;
-        setSettings((prev) => {
-          if (
-            prev.location?.latitude === detectedLocation.latitude &&
-            prev.location?.longitude === detectedLocation.longitude &&
-            prev.location?.name === detectedLocation.name
-          ) {
-            return prev;
-          }
-          return {
-            ...prev,
-            location: detectedLocation,
-          };
-        });
-
-        // Show gentle non-intrusive banner ONLY on very first launch if user hasn't seen/dismissed it
-        const hasDismissedLocationBanner =
-          localStorage.getItem("anis_location_banner_dismissed") === "true";
-        if (details.isFirstLaunch && !hasDismissedLocationBanner) {
-          setLocationBannerData({
-            location: detectedLocation,
-            isHighAccuracy: details.source === "gps",
-          });
-          setShowLocationBanner(true);
-          localStorage.setItem("anis_location_banner_dismissed", "true");
-
-          // Auto-dismiss banner after 5 seconds cleanly
-          setTimeout(() => {
-            if (isMounted) {
-              setShowLocationBanner(false);
+          const detectedLocation = details.location;
+          setSettings((prev) => {
+            if (
+              prev.location?.latitude === detectedLocation.latitude &&
+              prev.location?.longitude === detectedLocation.longitude &&
+              prev.location?.name === detectedLocation.name
+            ) {
+              return prev;
             }
-          }, 5000);
-        }
-      })
-      .catch((err) => {
-        console.warn("Auto location detection caught error:", err);
-      });
+            return {
+              ...prev,
+              location: detectedLocation,
+            };
+          });
+
+          const hasDismissedLocationBanner =
+            localStorage.getItem("anis_location_banner_dismissed") === "true";
+          if (details.isFirstLaunch && !hasDismissedLocationBanner) {
+            setLocationBannerData({
+              location: detectedLocation,
+              isHighAccuracy: details.source === "gps",
+            });
+            setShowLocationBanner(true);
+            localStorage.setItem("anis_location_banner_dismissed", "true");
+
+            setTimeout(() => {
+              if (isMounted) {
+                setShowLocationBanner(false);
+              }
+            }, 5000);
+          }
+        })
+        .catch((err) => {
+          console.warn("Auto location detection caught error:", err);
+        });
+    }, 900);
 
     // Listen for any location updates triggered in background
     const unsubscribeLocation = LocationService.onLocationUpdated((newLoc) => {
@@ -1051,6 +1142,7 @@ const App: React.FC = () => {
 
     return () => {
       isMounted = false;
+      window.clearTimeout(locTimer);
       unsubscribeLocation();
     };
   }, []);
@@ -1439,8 +1531,9 @@ const App: React.FC = () => {
     setLoadingText(LOADING_MESSAGES[0]);
     setError(null);
 
-    // Always instantiate session with current settings (ensuring user's custom API key is immediately active)
+    // Always instantiate session lazily so Gemini SDK stays off initial bundle
     try {
+      const { QuranChatSession } = await import("./services/geminiService");
       chatSessionRef.current = new QuranChatSession(settings);
     } catch (e: any) {
       setError(e.message || "حدث خطأ في الإعدادات.");
@@ -1539,7 +1632,10 @@ const App: React.FC = () => {
 
   const isChatStarted = messages.length > 0;
 
-  const openSidebar = useCallback(() => setIsSidebarOpen(true), []);
+  const openSidebar = useCallback(() => {
+    setSidebarMounted(true);
+    setIsSidebarOpen(true);
+  }, []);
   const closeSidebar = useCallback(() => setIsSidebarOpen(false), []);
   const openSettingsModal = useCallback(() => setIsSettingsOpen(true), []);
   const openHistoryModal = useCallback(() => setIsHistoryOpen(true), []);
@@ -1591,8 +1687,14 @@ const App: React.FC = () => {
           </motion.div>
         )}
 
-        {/* Global Broadcast Announcement from App Owner */}
-        <BroadcastBanner />
+        {/* Global Broadcast Announcement from App Owner (deferred past first paint) */}
+        {mountDeferredShell && (
+          <ErrorBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <BroadcastBanner />
+            </Suspense>
+          </ErrorBoundary>
+        )}
 
         {showPromoBanner && !settings.isLoggedIn && (
           <motion.div
@@ -2259,33 +2361,39 @@ const App: React.FC = () => {
         )}
       </div>
 
-      <Sidebar
-        isOpen={isSidebarOpen}
-        onClose={closeSidebar}
-        onOpenSettings={openSettingsModal}
-        onOpenHistory={openHistoryModal}
-        onNewChat={startNewChat}
-        onOpenTasbih={openTasbihModal}
-        onOpenDhikrReminder={openDhikrReminderModal}
-        onOpenQuranPlatform={openQuranIndex}
-        onOpenBookmarks={openBookmarksModal}
-        onOpenAdhkar={openAdhkarModal}
-        onOpenNamesOfAllah={openNamesOfAllahModal}
-        onOpenQibla={openQiblaModal}
-        onOpenLocation={openLocationModal}
-        onOpenZakat={openZakatModal}
-        onOpenHijri={openHijriModal}
-        onOpenAgriCalendar={openAgriCalendarModal}
-        onOpenMiracles={openMiraclesModal}
-        onOpenProphets={openProphetsModal}
-        onOpenAbout={openAboutModal}
-        onOpenFeedback={openFeedbackModal}
-        onOpenInstall={openInstallModal}
-        onOpenOwnerAdmin={openOwnerAdminModal}
-        currentUserEmail={settings.email || supabaseUser?.email}
-        userInfo={settings}
-        onShowToast={showToast}
-      />
+      {sidebarMounted && (
+        <ErrorBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <Sidebar
+              isOpen={isSidebarOpen}
+              onClose={closeSidebar}
+              onOpenSettings={openSettingsModal}
+              onOpenHistory={openHistoryModal}
+              onNewChat={startNewChat}
+              onOpenTasbih={openTasbihModal}
+              onOpenDhikrReminder={openDhikrReminderModal}
+              onOpenQuranPlatform={openQuranIndex}
+              onOpenBookmarks={openBookmarksModal}
+              onOpenAdhkar={openAdhkarModal}
+              onOpenNamesOfAllah={openNamesOfAllahModal}
+              onOpenQibla={openQiblaModal}
+              onOpenLocation={openLocationModal}
+              onOpenZakat={openZakatModal}
+              onOpenHijri={openHijriModal}
+              onOpenAgriCalendar={openAgriCalendarModal}
+              onOpenMiracles={openMiraclesModal}
+              onOpenProphets={openProphetsModal}
+              onOpenAbout={openAboutModal}
+              onOpenFeedback={openFeedbackModal}
+              onOpenInstall={openInstallModal}
+              onOpenOwnerAdmin={openOwnerAdminModal}
+              currentUserEmail={settings.email || supabaseUser?.email}
+              userInfo={settings}
+              onShowToast={showToast}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
       <ErrorBoundary fallback={null}>
         <Suspense fallback={<ModalSuspenseFallback />}>
@@ -2450,9 +2558,11 @@ const App: React.FC = () => {
             />
           )}
 
-          <PermissionsBanner
-            onOpenSettings={() => setIsPermissionsGuideOpen(true)}
-          />
+          {Capacitor.isNativePlatform() && mountDeferredShell && (
+            <PermissionsBanner
+              onOpenSettings={() => setIsPermissionsGuideOpen(true)}
+            />
+          )}
 
           {isPermissionsGuideOpen && (
             <BatteryOptimizationGuideModal
@@ -2462,13 +2572,15 @@ const App: React.FC = () => {
             />
           )}
 
-          <LocationPromptBanner
-            isVisible={showLocationBanner}
-            onClose={() => setShowLocationBanner(false)}
-            location={locationBannerData.location || settings.location}
-            isHighAccuracy={locationBannerData.isHighAccuracy}
-            onOpenLocationSettings={() => setIsLocationModalOpen(true)}
-          />
+          {showLocationBanner && (
+            <LocationPromptBanner
+              isVisible={showLocationBanner}
+              onClose={() => setShowLocationBanner(false)}
+              location={locationBannerData.location || settings.location}
+              isHighAccuracy={locationBannerData.isHighAccuracy}
+              onOpenLocationSettings={() => setIsLocationModalOpen(true)}
+            />
+          )}
 
           {isAdhanSettingsOpen && (
             <AdhanSettingsModal
@@ -2561,7 +2673,7 @@ const App: React.FC = () => {
             />
           )}
 
-          <InstallPrompt />
+          {mountDeferredShell && <InstallPrompt />}
 
           {isInstallModalOpen && (
             <InstallModal
@@ -2571,23 +2683,7 @@ const App: React.FC = () => {
             />
           )}
 
-          <ApkUpdateBanner
-            isOpen={isApkUpdateBannerOpen}
-            versionInfo={apkUpdateInfo || undefined}
-            onUpdate={() => {
-              setIsApkUpdateBannerOpen(false);
-              triggerApkDownload(
-                showToast,
-                apkUpdateInfo?.version || APP_VERSION,
-                apkUpdateInfo?.updateUrl
-              );
-            }}
-            onDismiss={() => {
-              setIsApkUpdateBannerOpen(false);
-            }}
-          />
-
-          <UpdateNotifier onShowToast={showToast} />
+          {mountDeferredShell && <UpdateNotifier onShowToast={showToast} />}
 
           <Toast
             message={toast.message}
@@ -2596,8 +2692,8 @@ const App: React.FC = () => {
             onClose={() => setToast((prev) => ({ ...prev, isVisible: false }))}
           />
 
-          <GlobalDownloadOverlay />
-          <StartupPermissionOnboarding />
+          {mountDeferredShell && <GlobalDownloadOverlay />}
+          {Capacitor.isNativePlatform() && mountDeferredShell && <StartupPermissionOnboarding />}
 
           {isDhikrReminderOpen && (
             <DhikrSettingsModal
@@ -2607,9 +2703,11 @@ const App: React.FC = () => {
             />
           )}
 
-          <DhikrFloatingBanner
-            onOpenSettings={() => setIsDhikrReminderOpen(true)}
-          />
+          {mountDeferredShell && (
+            <DhikrFloatingBanner
+              onOpenSettings={() => setIsDhikrReminderOpen(true)}
+            />
+          )}
         </Suspense>
       </ErrorBoundary>
     </div>

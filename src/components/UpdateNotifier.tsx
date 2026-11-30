@@ -3,6 +3,7 @@ import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { UpdateCheckResult, AppVersionInfo } from '../services/appUpdateService';
 import { AppSync, AppSyncCheckResult } from '../services/appSyncService';
+import { downloadAndStageOtaUpdate } from '../services/nativeOtaService';
 import { GITHUB_RELEASE_APK_URL } from '../utils/apkConfig';
 import { InAppUpdateModal } from './InAppUpdateModal';
 
@@ -19,6 +20,17 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
   const showUpdateResult = useCallback((syncResult: AppSyncCheckResult, forceOpen = false) => {
     if (!syncResult.hasUpdate || !syncResult.data) return;
 
+    const otaUrl = syncResult.data.otaUrl;
+
+    // Automatically download & stage compatible Native OTA bundles silently in background on Android APK
+    if (syncResult.isNativeOta && otaUrl) {
+      void downloadAndStageOtaUpdate(otaUrl, syncResult.remoteVersion).then((res) => {
+        if (res.success && !res.alreadyDownloaded) {
+          window.dispatchEvent(new CustomEvent('app-ota-ready', { detail: { version: syncResult.remoteVersion, bundleId: res.bundleId } }));
+        }
+      });
+    }
+
     const candidateKey = `${syncResult.remoteVersion}:${syncResult.data.versionCode || 0}`;
     if (!forceOpen && dismissedKeyRef.current === candidateKey) {
       return;
@@ -27,6 +39,7 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
     const details: AppVersionInfo = {
       version: syncResult.remoteVersion,
       versionCode: syncResult.data.versionCode,
+      minNativeVersionCode: syncResult.data.minNativeVersionCode,
       releaseDate: syncResult.data.apkUpdated ? syncResult.data.apkUpdated.split('T')[0] : new Date().toISOString().split('T')[0],
       updateType: syncResult.data.updateType || 'smart',
       title: syncResult.data.title || `تحديث جديد متوفر للتطبيق (v${syncResult.remoteVersion})`,
@@ -37,6 +50,8 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
       ],
       updateUrl: syncResult.data.updateUrl || syncResult.data.downloadUrl || GITHUB_RELEASE_APK_URL,
       downloadUrl: syncResult.data.downloadUrl || syncResult.data.updateUrl || GITHUB_RELEASE_APK_URL,
+      otaUrl,
+      otaSizeFormatted: syncResult.data.otaSizeFormatted,
       apkSize: syncResult.data.apkSize || 'APK رسمي',
       sizeFormatted: syncResult.data.sizeFormatted || 'تحميل وتثبيت مباشر عبر GitHub Release',
       timestamp: syncResult.data.timestamp || Date.now()
@@ -45,7 +60,9 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
     setUpdateResult({
       hasUpdate: true,
       isHotUpdate: syncResult.isHotUpdate,
+      isNativeOta: syncResult.isNativeOta,
       isApkUpdate: syncResult.isApkUpdate,
+      requiresFullApk: syncResult.requiresFullApk,
       currentVersion: syncResult.currentVersion,
       currentBuildNumber: syncResult.currentBuildNumber,
       remoteVersion: syncResult.remoteVersion,
@@ -92,13 +109,10 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
       showUpdateResult(syncResult, false);
     });
 
-    // Immediate launch check
-    void checkAutomatically(true, true);
-
-    // Follow-up check shortly after startup (after native bridge settles)
+    // Run initial update check shortly after first paint so launch animation & interaction never stutter
     const followUpTimer = window.setTimeout(() => {
       void checkAutomatically(true, true);
-    }, Capacitor.isNativePlatform() ? 2200 : 3500);
+    }, Capacitor.isNativePlatform() ? 1500 : 2200);
 
     let appStateHandle: { remove: () => Promise<void> } | null = null;
     if (Capacitor.isNativePlatform()) {
@@ -149,7 +163,9 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
       onClose={handleClose}
       updateInfo={updateResult.details}
       isHotUpdate={updateResult.isHotUpdate}
+      isNativeOta={updateResult.isNativeOta}
       isApkUpdate={updateResult.isApkUpdate}
+      requiresFullApk={updateResult.requiresFullApk}
       currentVersion={updateResult.currentVersion}
       currentBuildNumber={updateResult.currentBuildNumber}
       onShowToast={onShowToast}

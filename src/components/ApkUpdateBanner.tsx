@@ -2,6 +2,8 @@ import React from 'react';
 import { Download, Sparkles, X, ShieldCheck, Zap } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
+import { AppUpdateService } from '../services/appUpdateService';
+
 export interface ApkVersionInfo {
   version: string;
   updateType?: 'major' | 'minor' | 'patch' | 'simple' | 'hot' | 'apk';
@@ -25,7 +27,7 @@ export const ApkUpdateBanner: React.FC<ApkUpdateBannerProps> = ({
   onUpdate,
   onDismiss
 }) => {
-  const displayVersion = versionInfo?.version || '1.1.1';
+  const displayVersion = versionInfo?.version || AppUpdateService.getCurrentVersion();
   const displayTitle = versionInfo?.title || 'تحديث جديد متوفر للتطبيق';
   const displayNotes = versionInfo?.releaseNotes || 'تم تحديث التطبيق لدعم الخوادم السحابية الأمنة وتحسين الأداء.';
   const displaySize = versionInfo?.sizeFormatted || 'APK رسمي • يتطلب تأكيد Android';

@@ -11,11 +11,14 @@ initPolyfills();
 // Initialize Safe Area & System Insets Management for Android APK, iOS, and Web
 initSafeAreaManager();
 
-// Safely dismiss native Capacitor splash screen ONLY on native mobile devices
+// Confirm native OTA bundle boot & dismiss splash ONLY on native Capacitor Android/iOS APK
 if (typeof window !== 'undefined') {
   try {
     const isNative = (window as any).Capacitor?.isNativePlatform?.() ?? false;
     if (isNative) {
+      import('./services/nativeOtaService').then(({ notifyNativeOtaAppReady }) => {
+        notifyNativeOtaAppReady();
+      }).catch(() => {});
       import('@capacitor/splash-screen').then(({ SplashScreen }) => {
         SplashScreen.hide().catch(() => {});
       }).catch(() => {});
@@ -80,20 +83,19 @@ if (typeof window !== 'undefined') {
   (window as any).__ANIS_APP_MOUNTED__ = true;
 }
 
-// Manage Service Worker for production & offline capability
+// Manage Service Worker for Web/PWA only (never inside native Capacitor Android APK)
+const isNativeCapacitorApp = typeof window !== 'undefined' && Boolean((window as any).Capacitor?.isNativePlatform?.());
+
 if ('serviceWorker' in navigator) {
-  if (import.meta.env.PROD) {
+  if (import.meta.env.PROD && !isNativeCapacitorApp) {
     const registerSW = () => {
       navigator.serviceWorker
         .register('/sw.js', { scope: '/' })
         .then((reg) => {
-          // Trigger APK update check ONLY if user has previously installed an APK version
           const activeWorker = reg.active || navigator.serviceWorker.controller;
           if (activeWorker) {
-            // Check for PWA/Web version updates
             activeWorker.postMessage({ type: 'CHECK_PWA_UPDATE' });
-            
-            // Check for APK version updates if applicable
+
             const installedVersion = localStorage.getItem('anis_apk_installed_version');
             if (installedVersion) {
               activeWorker.postMessage({
@@ -103,7 +105,6 @@ if ('serviceWorker' in navigator) {
             }
           }
 
-          // Check for SW updates
           reg.addEventListener('updatefound', () => {
             const installingWorker = reg.installing;
             if (installingWorker) {
@@ -121,7 +122,6 @@ if ('serviceWorker' in navigator) {
       let refreshing = false;
       const hadController = Boolean(navigator.serviceWorker.controller);
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        // Only reload if the client already had an existing active controller (i.e. this is an update, not first install)
         if (hadController && !refreshing) {
           refreshing = true;
           window.location.reload();
@@ -135,11 +135,11 @@ if ('serviceWorker' in navigator) {
       window.addEventListener('load', registerSW);
     }
   } else {
-    // In development, unregister any existing service worker to prevent caching issues with Vite
+    // In development or native Capacitor APK, unregister any existing Service Worker so local bundled assets and remote update checks are never intercepted
     navigator.serviceWorker.getRegistrations().then(registrations => {
-      for (let registration of registrations) {
+      for (const registration of registrations) {
         registration.unregister();
       }
-    });
+    }).catch(() => {});
   }
 }

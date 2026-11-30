@@ -285,11 +285,13 @@ export class LocationService {
       let latitude: number;
       let longitude: number;
 
+      const maxAgeMs = allowPrompt ? 0 : 60000;
+
       if (Capacitor.isNativePlatform()) {
         const position = await CapacitorGeolocation.getCurrentPosition({
           enableHighAccuracy: true,
           timeout: timeoutMs,
-          maximumAge: 180000
+          maximumAge: maxAgeMs
         });
         latitude = position.coords.latitude;
         longitude = position.coords.longitude;
@@ -298,7 +300,7 @@ export class LocationService {
           navigator.geolocation.getCurrentPosition(resolve, reject, {
             enableHighAccuracy: true,
             timeout: timeoutMs,
-            maximumAge: 180000
+            maximumAge: maxAgeMs
           });
         });
         latitude = position.coords.latitude;

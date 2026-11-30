@@ -74,16 +74,21 @@ export const PrayerTimesWidget = React.memo<PrayerTimesWidgetProps>(({
 
     calc();
 
-    // Sync 30-day schedule once when location, method or muezzin changes (not on every minute tick)
+    // Defer heavy 30-day schedule calculation/storage sync off initial render frame
     const activeLocation = (settings?.location?.latitude && settings?.location?.longitude) ? settings.location : null;
-    AdhanAudioEngine.sync30DaysPrayerScheduleLocally(
-      activeLocation, 
-      settings?.adhanSettings?.calculationMethod,
-      settings?.adhanSettings?.muezzin
-    );
+    const syncScheduleTimer = window.setTimeout(() => {
+      AdhanAudioEngine.sync30DaysPrayerScheduleLocally(
+        activeLocation,
+        settings?.adhanSettings?.calculationMethod,
+        settings?.adhanSettings?.muezzin
+      );
+    }, 1500);
 
     const interval = setInterval(calc, 60000); // refresh every minute
-    return () => clearInterval(interval);
+    return () => {
+      window.clearTimeout(syncScheduleTimer);
+      clearInterval(interval);
+    };
   }, [settings?.location?.latitude, settings?.location?.longitude, settings?.location?.name, settings?.adhanSettings?.calculationMethod, settings?.adhanSettings?.muezzin]);
 
   const requestLocation = async () => {

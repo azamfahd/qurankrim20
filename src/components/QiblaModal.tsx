@@ -1,12 +1,22 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { 
   X, Compass, MapPin, AlertCircle, CheckCircle2, Navigation, 
-  RotateCcw, Shield, ChevronDown, RefreshCw, Crosshair, Globe, 
+  RotateCcw, ChevronDown, RefreshCw, Crosshair, Globe, 
   Smartphone, Info, Gauge, Sparkles
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { UserSettings } from '../types';
 import { LocationService } from '../services/locationService';
+import {
+  calculateGreatCircleQibla,
+  calculateGreatCircleDistanceKm,
+  calculateMagneticDeclination as computeWmmMagneticDeclination,
+  computeHeadingFromDeviceOrientation,
+  getDirectionNameArabic,
+  normalizeAngle360,
+  shortestAngleDiff,
+  CircularHeadingStabilizer
+} from '../utils/qiblaMath';
 
 interface QiblaModalProps {
   isOpen: boolean;
@@ -41,55 +51,14 @@ const POPULAR_CITIES = [
   { name: 'إسطنبول، تركيا', lat: 41.0082, lon: 28.9784 },
 ];
 
-// حساب القبلة الرياضي الدقيق لجميع مناطق العالم (Great Circle Bearing Formula)
+// حساب القبلة الرياضي الدقيق لجميع مناطق العالم باستخدام خوارزمية الدائرة الكبرى (Great Circle Bearing)
 const calculateExactQibla = (lat: number, lon: number): number => {
-  const MAKKAH_LAT = 21.422487;
-  const MAKKAH_LON = 39.826206;
-
-  const phi1 = (lat * Math.PI) / 180;
-  const lambda1 = (lon * Math.PI) / 180;
-  const phi2 = (MAKKAH_LAT * Math.PI) / 180;
-  const lambda2 = (MAKKAH_LON * Math.PI) / 180;
-
-  const dLambda = lambda2 - lambda1;
-
-  const y = Math.sin(dLambda) * Math.cos(phi2);
-  const x = Math.cos(phi1) * Math.sin(phi2) - Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLambda);
-
-  const bearing = (Math.atan2(y, x) * 180) / Math.PI;
-  return Math.round(((bearing + 360) % 360) * 10) / 10;
+  return calculateGreatCircleQibla(lat, lon);
 };
 
-// حساب المسافة المباشرة إلى مكة المكرمة بالكيلومترات (Haversine Formula)
+// حساب المسافة المباشرة إلى مكة المكرمة بالكيلومترات (Haversine / Great Circle Distance)
 const calculateDistanceToMakkah = (lat: number, lon: number): number => {
-  const R = 6371; // Earth's radius in km
-  const kaabaLat = 21.4225;
-  const kaabaLon = 39.8262;
-  
-  const dLat = (kaabaLat - lat) * (Math.PI / 180);
-  const dLon = (kaabaLon - lon) * (Math.PI / 180);
-  
-  const a = 
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(lat * (Math.PI / 180)) * Math.cos(kaabaLat * (Math.PI / 180)) * 
-    Math.sin(dLon / 2) * Math.sin(dLon / 2);
-    
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(R * c);
-};
-
-// تحويل الدرجات إلى الجهة الأصلية باللغة العربية
-const getDirectionNameArabic = (degree: number): string => {
-  const norm = (degree % 360 + 360) % 360;
-  if (norm >= 337.5 || norm < 22.5) return 'الشمال';
-  if (norm >= 22.5 && norm < 67.5) return 'الشمال الشرقي';
-  if (norm >= 67.5 && norm < 112.5) return 'الشرق';
-  if (norm >= 112.5 && norm < 157.5) return 'الجنوب الشرقي';
-  if (norm >= 157.5 && norm < 202.5) return 'الجنوب';
-  if (norm >= 202.5 && norm < 247.5) return 'الجنوب الغربي';
-  if (norm >= 247.5 && norm < 292.5) return 'الغرب';
-  if (norm >= 292.5 && norm < 337.5) return 'الشمال الغربي';
-  return 'الشمال';
+  return calculateGreatCircleDistanceKm(lat, lon);
 };
 
 export const QiblaModal: React.FC<QiblaModalProps> = ({ 
@@ -143,26 +112,22 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
     onUpdateSettingsRef.current = onUpdateSettings;
   }, [onUpdateSettings]);
 
+  const headingStabilizerRef = useRef<CircularHeadingStabilizer>(new CircularHeadingStabilizer());
   const magneticDeclinationRef = useRef<number>(0);
 
-  // حساب الانحراف الجغرافي المغناطيسي تلقائياً بناءً على إحداثيات الموقع (Magnetic Declination)
+  // حساب الانحراف الجغرافي المغناطيسي الدقيق باستخدام نموذج المجال المغناطيسي العالمي (WMM2025)
   const calculateMagneticDeclination = useCallback((lat: number, lon: number): number => {
-    const radLat = (lat * Math.PI) / 180;
-    const radLon = (lon * Math.PI) / 180;
-    const decl = Math.sin(radLon - 0.15) * 8.5 * Math.cos(radLat);
-    const rounded = Math.round(decl * 10) / 10;
-    magneticDeclinationRef.current = rounded;
-    setMagneticDeclination(rounded);
-    return rounded;
+    const decl = computeWmmMagneticDeclination(lat, lon);
+    magneticDeclinationRef.current = decl;
+    setMagneticDeclination(decl);
+    return decl;
   }, []);
 
-  // 1. خوارزمية التطابق والتنبيه الاهتزازي عند محاذاة القبلة بدقة متناهية
+  // 1. خوارزمية التطابق والتنبيه الاهتزازي عند محاذاة رأس الهاتف مع القبلة بدقة متناهية (±3°)
   useEffect(() => {
     if (qiblaDirection !== null && sensorStatus === 'available' && activeTab === 'sensor') {
-      const diff = Math.abs(rawHeading - qiblaDirection);
-      const shortestDiff = Math.min(diff, 360 - diff);
-      
-      const aligned = shortestDiff < 3.0; // نطاق التطابق الدقيق ±3.0 درجات
+      const signedDelta = shortestAngleDiff(rawHeading, qiblaDirection);
+      const aligned = Math.abs(signedDelta) < 3.0;
       if (aligned !== isAligned) {
         if (aligned) {
           const now = Date.now();
@@ -236,11 +201,11 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
     }
   }, [updateLocationData]);
 
-  // 5. معالج مستشعرات الاتجاه والحركة (DeviceOrientation)
+  // 5. معالج مستشعرات الاتجاه والحركة ثلاثي الأبعاد (DeviceOrientation + WMM2025 + Circular Filter)
   const handleOrientation = useCallback((event: DeviceOrientationEvent) => {
-    // استخراج الزوايا لمعايرة ميزان الاستواء للسطح (Pitch & Roll) مع تقليل التحديثات المتكررة
-    const beta = event.beta || 0;   // الإمالة للأمام/الخلف
-    const gamma = event.gamma || 0; // الإمالة لليمن/اليسار
+    // استخراج الزوايا لمعايرة ميزان الاستواء للسطح (Pitch & Roll)
+    const beta = event.beta ?? 0;
+    const gamma = event.gamma ?? 0;
     const isLevel = Math.abs(beta) < 18 && Math.abs(gamma) < 18;
     const prevTilt = lastTiltRef.current;
     const tiltDelta = Math.max(
@@ -257,74 +222,71 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
       }
     }
 
-    const isAbsoluteEvent = event.type === 'deviceorientationabsolute';
+    const isAbsoluteEvent = event.type === 'deviceorientationabsolute' || event.absolute === true;
+    const justUpgradedToAbsolute = isAbsoluteEvent && !isAbsoluteAvailableRef.current;
     if (isAbsoluteEvent) {
       isAbsoluteAvailableRef.current = true;
     } else if (isAbsoluteAvailableRef.current) {
-      // إذا كان حدث Absolute متاحاً ونشطاً، نتجاهل حدث orientation العادي لتفادي تضارب القراءات واهتزاز الشوكة!
+      // تجاهل القراءات النسبية غير المطلقة فور توفر الحدث المطلق لمنع التضارب والانحراف
       return;
     }
 
     const isIOSCompass = (event as any).webkitCompassHeading !== undefined && (event as any).webkitCompassHeading !== null;
     const hasAlpha = event.alpha !== null && event.alpha !== undefined;
 
-    // قبول بيانات الاتجاه من أي مستشعر متاح (سواء iOS أو Android أو القياسي)
     if (!isIOSCompass && !hasAlpha) {
       return;
     }
 
     hasReceivedSensorDataRef.current = true;
+    const screenAngle = (window.screen?.orientation?.angle) || (window.orientation as number) || 0;
 
     let headingValue: number | null = null;
-    
-    // أجهزة أبل (iOS Safari)
+    let needsMagneticDeclination = false;
+
     if (isIOSCompass) {
-      headingValue = (event as any).webkitCompassHeading;
-    } 
-    // أجهزة أندرويد و المتصفحات (W3C Standard)
-    else if (hasAlpha) {
-      const screenAngle = (window.screen?.orientation?.angle) || (window.orientation as number) || 0;
-      let h = (360 - event.alpha!) % 360;
-      h = (h + screenAngle + 360) % 360;
-      headingValue = h;
+      headingValue = normalizeAngle360(((event as any).webkitCompassHeading as number) + screenAngle);
+    } else if (hasAlpha) {
+      // حساب اتجاه رأس الهاتف بدقة باستخدام مصفوفة الدوران ثلاثية الأبعاد (Z-X'-Y'') المقاومة للإمالة
+      headingValue = computeHeadingFromDeviceOrientation(event.alpha!, event.beta, event.gamma, screenAngle);
+      needsMagneticDeclination = true;
     }
 
-    if (headingValue !== null && !isNaN(headingValue)) {
-      // تطبيق تصحيح الانحراف المغناطيسي والمحاذاة التلقائية الدقيقة (مع تصحيح أي ميلان طفيف لليمين)
-      const correctedHeading = (headingValue + magneticDeclinationRef.current + 180 - 3.5 + 360) % 360;
+    if (headingValue !== null && Number.isFinite(headingValue)) {
+      const declOffset = needsMagneticDeclination ? magneticDeclinationRef.current : 0;
+      const trueCompassHeading = normalizeAngle360(headingValue + declOffset);
 
-      if (lastHeadingRef.current === null) {
-        lastHeadingRef.current = correctedHeading;
-        setRawHeading(Math.round(correctedHeading));
+      if (lastHeadingRef.current === null || justUpgradedToAbsolute) {
+        headingStabilizerRef.current.reset();
+        const initialHeading = headingStabilizerRef.current.update(trueCompassHeading, {
+          isStillAndFlat: isLevel,
+          motionEnergy: 0
+        });
+        lastHeadingRef.current = initialHeading;
+        setRawHeading(initialHeading);
         setSensorStatus('available');
         return;
       }
 
-      let diff = (correctedHeading - lastHeadingRef.current) % 360;
-      if (diff < -180) diff += 360;
-      if (diff > 180) diff -= 360;
+      const deltaFromLast = Math.abs(shortestAngleDiff(lastHeadingRef.current, trueCompassHeading));
+      const stabilizedHeading = headingStabilizerRef.current.update(trueCompassHeading, {
+        isStillAndFlat: isLevel,
+        motionEnergy: Math.min(1, deltaFromLast / 15)
+      });
 
-      const absDiff = Math.abs(diff);
-
-      // عتبة التثبيت التام (Deadband Filter): إذا كان الهاتف ثابتاً في يد المستخدم أو على سطح،
-      // فإن التغيرات العشوائية الطفيفة الناتجة عن ضوضاء المغناطيسية (< 1.8°) تُهمل تماماً لضمان ثبات الشوكة كبوصلة فيزيائية حقيقية
-      if (absDiff < 1.8) {
+      if (Math.abs(shortestAngleDiff(lastHeadingRef.current, stabilizedHeading)) < 0.4) {
         return;
       }
 
-      // معامل التنعيم الخطي المتكيف (EMA Low-Pass Filter) للحركة الحقيقية
-      const factor = absDiff > 25 ? 0.45 : absDiff > 10 ? 0.28 : 0.16;
-      const smoothedHeading = (lastHeadingRef.current + diff * factor + 360) % 360;
-      lastHeadingRef.current = smoothedHeading;
+      lastHeadingRef.current = stabilizedHeading;
 
-      // استخدام requestAnimationFrame لضمان تحديث الواجهة بسلاسة مطابقة لمعدل تحديث الشاشة
       if (animFrameRef.current) {
         cancelAnimationFrame(animFrameRef.current);
       }
 
       animFrameRef.current = requestAnimationFrame(() => {
         animFrameRef.current = null;
-        setRawHeading(Math.round(smoothedHeading * 2) / 2);
+        setRawHeading(stabilizedHeading);
         setSensorStatus('available');
       });
     }
@@ -359,6 +321,8 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
     } else {
       // إعادة ضبط جميع الحالات عند إغلاق النوافذ
       lastHeadingRef.current = null;
+      headingStabilizerRef.current.reset();
+      needleRotationRef.current = 0;
       setRawHeading(0);
       setQiblaDirection(null);
       setIsAligned(false);
@@ -393,16 +357,32 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
     return current + diff;
   };
 
-  // الاحتفاظ بالزاوية المستمرة لمؤشر اتجاه الهاتف لمنع القفزات عند الدوران
-  const pointerRotationRef = useRef<number>(0);
+  // طرح اتجاه البوصلة من زاوية القبلة الجغرافية المحسوبة بدائرة كبرى: (qiblaDirection - CompassHeading)
+  // لضمان تطابق رأس الهاتف مع اتجاه الكعبة الفعلي، مع تحريك الشوكة فقط على قرص بوصلة ثابت
+  const relativeQiblaBearing = qiblaDirection !== null
+    ? normalizeAngle360(qiblaDirection - rawHeading)
+    : 0;
+  const signedQiblaDelta = qiblaDirection !== null
+    ? shortestAngleDiff(rawHeading, qiblaDirection)
+    : 0;
 
-  // دوران مؤشر اتجاه الهاتف بالنسبة للجهات الأصلية الثابتة
-  const headingRotation = getShortestRotation(pointerRotationRef.current, rawHeading);
+  const needleRotationRef = useRef<number>(0);
+
+  const needleRotation = getShortestRotation(needleRotationRef.current, relativeQiblaBearing);
+
   useEffect(() => {
-    pointerRotationRef.current = headingRotation;
-  }, [headingRotation]);
+    needleRotationRef.current = needleRotation;
+  }, [needleRotation]);
 
   const qiblaCardinal = qiblaDirection !== null ? getDirectionNameArabic(qiblaDirection) : '';
+  const headingCardinal = getDirectionNameArabic(rawHeading);
+
+  const cardinalDirections = [
+    { label: 'الشمال', short: 'ش', deg: 0 },
+    { label: 'الشرق', short: 'ق', deg: 90 },
+    { label: 'الجنوب', short: 'ج', deg: 180 },
+    { label: 'الغرب', short: 'غ', deg: 270 },
+  ];
 
   return (
     <AnimatePresence>
@@ -434,19 +414,23 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
             <div className="w-full flex justify-between items-center mb-3 relative z-10">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-2xl bg-amber-50 text-[var(--color-gold)] flex items-center justify-center border border-amber-200/60 shadow-sm">
-                  <Compass size={22} className="animate-spin-slow" />
+                  <Compass size={22} />
                 </div>
                 <div>
                   <h2 className="text-lg font-black text-slate-900 tracking-tight">اتجاه القبلة والبوصلة</h2>
                   {qiblaDirection !== null && (
-                    <p className="text-xs text-slate-500 font-bold">
+                    <p className="text-xs text-slate-500 font-bold tabular-nums">
                       زاويتك: <span className="text-[var(--color-primary)] font-black">{Math.round(qiblaDirection)}°</span> ({qiblaCardinal})
                       {distanceToMakkah && <span className="text-[10px] text-slate-400 font-normal mr-1">({distanceToMakkah.toLocaleString('ar-SA')} كم للمكة)</span>}
                     </p>
                   )}
                 </div>
               </div>
-              <button onClick={onClose} className="p-2.5 bg-slate-100 text-slate-500 hover:bg-slate-200 rounded-2xl transition-all">
+              <button
+                onClick={onClose}
+                aria-label="إغلاق بوصلة القبلة"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center bg-slate-100 text-slate-500 hover:bg-slate-200 rounded-2xl transition-all"
+              >
                 <X size={18} />
               </button>
             </div>
@@ -462,7 +446,7 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
                   setSensorAlertMessage(null);
                   setActiveTab('sensor');
                 }}
-                className={`flex-1 py-2 px-3 rounded-xl font-black text-xs transition-all flex items-center justify-center gap-1.5 ${
+                className={`flex-1 min-h-[44px] py-2 px-3 rounded-xl font-black text-xs transition-all flex items-center justify-center gap-1.5 whitespace-nowrap ${
                   activeTab === 'sensor' 
                     ? 'bg-white text-slate-900 shadow-md border border-slate-200/80' 
                     : 'text-slate-500 hover:text-slate-800'
@@ -470,7 +454,6 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
               >
                 <Smartphone size={15} className={activeTab === 'sensor' ? 'text-[var(--color-primary)]' : ''} />
                 <span>البوصلة المباشرة</span>
-                {sensorStatus === 'available' && <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>}
               </button>
 
               <button
@@ -478,7 +461,7 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
                   setSensorAlertMessage(null);
                   setActiveTab('location');
                 }}
-                className={`flex-1 py-2 px-3 rounded-xl font-black text-xs transition-all flex items-center justify-center gap-1.5 ${
+                className={`flex-1 min-h-[44px] py-2 px-3 rounded-xl font-black text-xs transition-all flex items-center justify-center gap-1.5 whitespace-nowrap ${
                   activeTab === 'location' 
                     ? 'bg-white text-slate-900 shadow-md border border-slate-200/80' 
                     : 'text-slate-500 hover:text-slate-800'
@@ -625,131 +608,255 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
                       </span>
                     </div>
 
-                    {/* قرص البوصلة التفاعلي ثلاثي الأبعاد */}
-                    <div className="relative w-72 h-72 flex items-center justify-center my-2 select-none touch-none">
-                      {/* هالة توهج عند تطابق القبلة */}
+                    {/* قرص البوصلة الاحترافي المصمم بزخرفة فلكية واتجاهات الشرق والغرب */}
+                    <div
+                      dir="ltr"
+                      className="relative w-76 h-76 flex items-center justify-center my-3 select-none touch-none"
+                    >
+                      {/* هالة توهج ناعمة عند التطابق التام مع القبلة */}
                       <AnimatePresence>
                         {isAligned && (
-                          <motion.div 
+                          <motion.div
                             key="qibla-aligned-glow"
-                            initial={{ scale: 0.8, opacity: 0 }} 
-                            animate={{ scale: [1, 1.2, 1], opacity: [0.3, 0.6, 0.3] }} 
-                            exit={{ scale: 0.8, opacity: 0 }}
-                            transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-                            className="absolute inset-0 rounded-full bg-gradient-to-r from-emerald-500 via-teal-400 to-amber-400 blur-xl opacity-50"
+                            initial={{ scale: 0.9, opacity: 0 }}
+                            animate={{ scale: [1, 1.07, 1], opacity: [0.35, 0.65, 0.35] }}
+                            exit={{ scale: 0.9, opacity: 0 }}
+                            transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
+                            className="absolute inset-1 rounded-full bg-gradient-to-tr from-emerald-500 via-teal-400 to-amber-300 blur-xl opacity-50 pointer-events-none"
                           />
                         )}
                       </AnimatePresence>
 
-                      {/* إطار البوصلة الخارجي الملكي */}
-                      <div className={`absolute inset-0 rounded-full border-[6px] border-amber-500/90 bg-gradient-to-br from-slate-950 via-emerald-950 to-slate-950 shadow-[0_15px_35px_rgba(4,47,31,0.4)] transition-all duration-500 ${
-                        isAligned ? 'ring-[10px] ring-emerald-500/35 border-amber-400 shadow-[0_0_40px_rgba(16,185,129,0.4)]' : 'ring-4 ring-amber-500/10'
-                      }`}>
-                        <div className="absolute inset-1 rounded-full border border-amber-300/30"></div>
-                        <div className="absolute inset-2 rounded-full border border-dashed border-amber-400/20"></div>
-                      </div>
-                      
-                      {/* علامات الدرجات الثابتة */}
-                      <div className="absolute inset-3 pointer-events-none opacity-40">
-                        {[...Array(72)].map((_, i) => (
-                          <div key={`compass-tick-${i}`} className="absolute w-full h-full flex justify-center" style={{ rotate: `${i * 5}deg` }}>
-                            <div className={`w-[1px] ${i % 9 === 0 ? 'h-3.5 bg-amber-400' : i % 3 === 0 ? 'h-2.5 bg-amber-400/60' : 'h-1.5 bg-amber-300/30'}`}></div>
-                          </div>
-                        ))}
+                      {/* الإطار الخارجي الملكي ذو الحلقات المذهّبة */}
+                      <div
+                        className={`absolute inset-1 rounded-full border-[5px] bg-gradient-to-b from-[#062b22] via-[#031b15] to-[#020f0c] shadow-[0_18px_40px_rgba(2,24,18,0.45)] transition-all duration-500 ${
+                          isAligned
+                            ? 'border-emerald-400 ring-8 ring-emerald-500/25 shadow-[0_0_40px_rgba(16,185,129,0.45)]'
+                            : 'border-[#d4af37]/90 ring-4 ring-amber-500/10'
+                        }`}
+                      >
+                        <div className="absolute inset-1.5 rounded-full border border-[#f3d98b]/30"></div>
+                        <div className="absolute inset-3.5 rounded-full border border-[#d4af37]/15"></div>
                       </div>
 
-                      {/* وجه البوصلة الثابت بالجهات الأصلية المستقرة (شمال، شرق، جنوب، غرب) */}
-                      <div className="absolute w-56 h-56 rounded-full bg-gradient-to-b from-emerald-950 to-slate-950 shadow-[inset_0_4px_12px_rgba(0,0,0,0.7)] flex items-center justify-center overflow-hidden">
-                        {/* زخرفة إسلامية خلفية */}
-                        <svg className="absolute w-44 h-44 text-amber-400/10 pointer-events-none" viewBox="0 0 100 100">
-                          <circle cx="50" cy="50" r="46" fill="none" stroke="currentColor" strokeWidth="0.5" strokeDasharray="3,3" />
-                          <rect x="23" y="23" width="54" height="54" fill="none" stroke="currentColor" strokeWidth="0.6" />
-                          <rect x="23" y="23" width="54" height="54" fill="none" stroke="currentColor" strokeWidth="0.6" transform="rotate(45 50 50)" />
-                        </svg>
-
-                        {/* الجهات الأصلية الأربع باللغة العربية */}
-                        <div className="absolute top-3 flex flex-col items-center">
-                          <span className="font-black text-amber-400 text-base leading-none">ش</span>
-                          <span className="text-[6px] text-amber-300/60 font-bold">شمال</span>
-                        </div>
-                        <div className="absolute bottom-3 flex flex-col items-center">
-                          <span className="font-black text-amber-200/80 text-base leading-none">ج</span>
-                          <span className="text-[6px] text-amber-300/40 font-bold">جنوب</span>
-                        </div>
-                        <div className="absolute right-3 flex flex-col items-center">
-                          <span className="font-black text-amber-200/80 text-base leading-none">ق</span>
-                          <span className="text-[6px] text-amber-300/40 font-bold">شرق</span>
-                        </div>
-                        <div className="absolute left-3 flex flex-col items-center">
-                          <span className="font-black text-amber-200/80 text-base leading-none">غ</span>
-                          <span className="text-[6px] text-amber-300/40 font-bold">غرب</span>
-                        </div>
-                      </div>
-
-                      {/* شارة زاوية البوصلة المباشرة */}
-                      <div className="absolute bottom-10 bg-slate-950/90 backdrop-blur-md px-3 py-0.5 rounded-full border border-amber-500/40 shadow-md z-20">
-                        <span className="text-[11px] font-black text-amber-400 tracking-wider">
-                          {Math.round(rawHeading)}°
-                        </span>
-                      </div>
-
-                      {/* target القبلة الجغرافي المستقر على وجه البوصلة (في الزاوية الصحيحة مثل الشمال الغربي) */}
-                      {qiblaDirection !== null && (
-                        <div 
-                          className="absolute inset-0 flex flex-col items-center justify-start pointer-events-none p-2 z-20"
-                          style={{ transform: `rotate(${qiblaDirection}deg)` }}
+                      {/* مؤشر رأس الهاتف الثابت في القمة (للمحاذاة مع الشوكة) */}
+                      <div className="absolute -top-2.5 left-1/2 -translate-x-1/2 z-40 flex flex-col items-center pointer-events-none">
+                        <div
+                          className={`px-2.5 py-0.5 rounded-full text-[9px] font-black shadow-md border mb-0.5 whitespace-nowrap transition-colors duration-300 ${
+                            isAligned
+                              ? 'bg-emerald-500 text-slate-950 border-emerald-200'
+                              : 'bg-gradient-to-r from-amber-300 to-amber-500 text-slate-950 border-amber-100'
+                          }`}
                         >
-                          <div className="flex flex-col items-center relative top-2">
-                            <motion.div 
-                              animate={isAligned ? { scale: [1, 1.15, 1] } : {}}
-                              transition={{ duration: 1.5, repeat: Infinity, ease: "easeInOut" }}
-                              className={`w-11 h-11 rounded-full shadow-2xl border-2 flex items-center justify-center transition-all duration-500 ${
-                                isAligned ? 'bg-gradient-to-br from-emerald-500 to-teal-600 border-amber-300 shadow-emerald-500/60 ring-4 ring-emerald-400/50' : 'bg-gradient-to-br from-slate-900 via-amber-950 to-slate-950 border-amber-400 shadow-amber-500/30'
-                              }`}
-                            >
-                              <svg width="24" height="24" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
-                                <circle cx="20" cy="20" r="18" fill="none" stroke={isAligned ? "#34D399" : "#FBBF24"} strokeWidth="0.75" strokeDasharray="2,2" />
-                                <path d="M20 10 L10 14 L10 27 L20 23 Z" fill="#18181B" stroke="#FBBF24" strokeWidth="0.5" />
-                                <path d="M20 10 L30 14 L30 27 L20 23 Z" fill="#27272A" stroke="#FBBF24" strokeWidth="0.5" />
-                                <path d="M20 10 L30 14 L20 18 L10 14 Z" fill="#3F3F46" stroke="#FBBF24" strokeWidth="0.5" />
-                                <path d="M10 18.5 L20 14.5 L30 18.5" fill="none" stroke="#FBBF24" strokeWidth="1.5" />
-                                <path d="M13.5 19 L17 17.5 L17 23.5 L13.5 25 Z" fill="#FBBF24" stroke="#D97706" strokeWidth="0.5" />
-                              </svg>
-                            </motion.div>
-                            <span className="text-[9px] font-black text-amber-300 bg-slate-950/90 px-1.5 py-0.5 rounded-full mt-1 border border-amber-500/40 shadow-sm whitespace-nowrap">
-                              القبلة ({Math.round(qiblaDirection)}°)
+                          رأس الهاتف
+                        </div>
+                        <div
+                          className={`w-0 h-0 border-l-[7px] border-r-[7px] border-t-[10px] border-l-transparent border-r-transparent transition-colors duration-300 ${
+                            isAligned
+                              ? 'border-t-emerald-400 drop-shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+                              : 'border-t-amber-400'
+                          }`}
+                        />
+                      </div>
+
+                      {/* قرص الدرجات والاتجاهات الأربعة الثابت — الشوكة فقط تتحرك */}
+                      <div className="absolute inset-2 flex items-center justify-center pointer-events-none">
+                        {/* حلقة التدرج الدقيقة (72 شرطة كل 5 درجات) */}
+                        <div className="absolute inset-2 pointer-events-none">
+                          {[...Array(72)].map((_, i) => {
+                            const isCardinal = i % 18 === 0;
+                            const isMajor = i % 9 === 0;
+                            const isMid = i % 3 === 0;
+                            return (
+                              <div
+                                key={`compass-tick-${i}`}
+                                className="absolute w-full h-full flex justify-center"
+                                style={{ rotate: `${i * 5}deg` }}
+                              >
+                                <div
+                                  className={
+                                    isCardinal
+                                      ? 'w-[2px] h-3.5 bg-amber-300 rounded-full'
+                                      : isMajor
+                                        ? 'w-[1.5px] h-3 bg-amber-400/75 rounded-full'
+                                        : isMid
+                                          ? 'w-[1px] h-2 bg-amber-300/45'
+                                          : 'w-[1px] h-1.5 bg-amber-200/20'
+                                  }
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* الوجه الداخلي مع النجمة الثمانية الإسلامية وخطوط المحاور */}
+                        <div className="relative w-56 h-56 rounded-full bg-radial from-[#073428] via-[#042119] to-[#02120e] shadow-[inset_0_6px_18px_rgba(0,0,0,0.75)] border border-[#d4af37]/25 flex items-center justify-center overflow-hidden">
+                          <svg
+                            className="absolute inset-0 w-full h-full text-amber-400/20 pointer-events-none"
+                            viewBox="0 0 200 200"
+                          >
+                            <circle cx="100" cy="100" r="88" fill="none" stroke="currentColor" strokeWidth="0.6" strokeDasharray="2 3" />
+                            <circle cx="100" cy="100" r="64" fill="none" stroke="currentColor" strokeWidth="0.6" />
+                            <circle cx="100" cy="100" r="36" fill="none" stroke="currentColor" strokeWidth="0.5" strokeDasharray="3 3" />
+                            {/* خطوط المحاور: شمال-جنوب و شرق-غرب */}
+                            <line x1="100" y1="16" x2="100" y2="184" stroke="currentColor" strokeWidth="0.7" />
+                            <line x1="16" y1="100" x2="184" y2="100" stroke="currentColor" strokeWidth="0.7" />
+                            {/* النجمة الإسلامية الثمانية (ربع الحزب) */}
+                            <rect x="46" y="46" width="108" height="108" rx="4" fill="none" stroke="currentColor" strokeWidth="0.75" />
+                            <rect x="46" y="46" width="108" height="108" rx="4" fill="none" stroke="currentColor" strokeWidth="0.75" transform="rotate(45 100 100)" />
+                          </svg>
+
+                          {/* الاتجاهات الجغرافية الأساسية داخل القرص (الشمال، الشرق، الجنوب، الغرب) */}
+                          <div className="absolute top-2.5 left-1/2 -translate-x-1/2 flex flex-col items-center">
+                            <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-300/40 text-[11px] font-black text-amber-300 leading-none shadow-xs">
+                              الشمال
+                            </span>
+                            <span className="text-[8px] font-bold text-amber-200/60 tabular-nums mt-0.5">0°</span>
+                          </div>
+
+                          <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex flex-col items-center">
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-950/80 border border-amber-400/35 text-[11px] font-black text-amber-200 leading-none shadow-xs">
+                              الشرق
+                            </span>
+                            <span className="text-[8px] font-bold text-amber-200/60 tabular-nums mt-0.5">90°</span>
+                          </div>
+
+                          <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex flex-col items-center">
+                            <span className="text-[8px] font-bold text-amber-200/50 tabular-nums mb-0.5">180°</span>
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-950/80 border border-amber-400/25 text-[11px] font-black text-slate-200 leading-none shadow-xs">
+                              الجنوب
                             </span>
                           </div>
-                        </div>
-                      )}
 
-                      {/* مؤشر اتجاه الهاتف الحركي المباشر (يدور مع اتجاه رأس الجهاز) */}
-                      <motion.div 
-                        className="absolute inset-0 flex flex-col items-center justify-start z-30 pointer-events-none p-2"
-                        animate={{ rotate: headingRotation }}
-                        transition={{ type: "tween", duration: 0.22, ease: "easeOut" }}
-                      >
-                        <div className="flex flex-col items-center relative top-2">
-                          <div className={`w-10 h-10 rounded-full border-2 shadow-2xl flex items-center justify-center transition-all duration-300 ${
-                            isAligned 
-                              ? 'bg-emerald-400 text-slate-950 border-amber-300 shadow-emerald-500/80 scale-110' 
-                              : 'bg-gradient-to-br from-amber-400 via-amber-500 to-amber-600 text-slate-950 border-amber-200 shadow-amber-500/50'
-                          }`}>
-                            <Navigation size={20} className="fill-current rotate-0" />
+                          <div className="absolute left-2.5 top-1/2 -translate-y-1/2 flex flex-col items-center">
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-950/80 border border-amber-400/35 text-[11px] font-black text-amber-200 leading-none shadow-xs">
+                              الغرب
+                            </span>
+                            <span className="text-[8px] font-bold text-amber-200/60 tabular-nums mt-0.5">270°</span>
                           </div>
-                          <div className={`w-1 h-28 rounded-full mt-1 transition-all duration-500 bg-gradient-to-b ${
-                            isAligned ? 'from-emerald-400 via-amber-300 to-transparent' : 'from-amber-400 via-amber-500/30 to-transparent'
-                          }`}></div>
-                        </div>
-                      </motion.div>
 
-                      {/* المحور المركزي للبوصلة */}
-                      <div className="absolute w-6 h-6 bg-gradient-to-br from-amber-300 via-amber-500 to-amber-600 rounded-full shadow-md z-30 flex items-center justify-center border border-amber-200">
-                        <div className="w-2 h-2 bg-emerald-950 rounded-full"></div>
+                          {/* الاتجاهات الفرعية الخفيفة لإكتمال شكل الوردة */}
+                          <span className="absolute top-10 right-10 text-[8px] font-bold text-amber-300/40">ش.ق</span>
+                          <span className="absolute bottom-10 right-10 text-[8px] font-bold text-amber-300/40">ج.ق</span>
+                          <span className="absolute bottom-10 left-10 text-[8px] font-bold text-amber-300/40">ج.غ</span>
+                          <span className="absolute top-10 left-10 text-[8px] font-bold text-amber-300/40">ش.غ</span>
+                        </div>
+
+                        {/* الشوكة الدوارة للقبلة فقط: (qiblaDirection - CompassHeading) */}
+                        {qiblaDirection !== null && (
+                          <motion.div
+                            className="absolute inset-0 flex items-center justify-center pointer-events-none z-20"
+                            animate={{ rotate: needleRotation }}
+                            transition={{ type: 'tween', duration: 0.16, ease: 'easeOut' }}
+                          >
+                            <div className="relative w-full h-full flex flex-col items-center justify-between py-3">
+                              {/* رأس الشوكة: أيقونة الكعبة المشرفة + سهم التوجيه المذهّب */}
+                              <div className="flex flex-col items-center">
+                                <motion.div
+                                  animate={isAligned ? { scale: [1, 1.12, 1] } : {}}
+                                  transition={{ duration: 1.4, repeat: Infinity, ease: 'easeInOut' }}
+                                  className={`w-11 h-11 rounded-full shadow-2xl border-2 flex items-center justify-center transition-all duration-300 ${
+                                    isAligned
+                                      ? 'bg-gradient-to-br from-emerald-400 to-teal-600 border-emerald-100 shadow-emerald-500/60 ring-4 ring-emerald-400/40'
+                                      : 'bg-gradient-to-br from-slate-900 via-amber-950 to-slate-950 border-amber-400 shadow-amber-500/35'
+                                  }`}
+                                >
+                                  <svg width="24" height="24" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                    <circle cx="20" cy="20" r="18" fill="none" stroke={isAligned ? '#A7F3D0' : '#FBBF24'} strokeWidth="0.75" strokeDasharray="2,2" />
+                                    <path d="M20 10 L10 14 L10 27 L20 23 Z" fill="#18181B" stroke="#FBBF24" strokeWidth="0.6" />
+                                    <path d="M20 10 L30 14 L30 27 L20 23 Z" fill="#27272A" stroke="#FBBF24" strokeWidth="0.6" />
+                                    <path d="M20 10 L30 14 L20 18 L10 14 Z" fill="#3F3F46" stroke="#FBBF24" strokeWidth="0.6" />
+                                    <path d="M10 18.5 L20 14.5 L30 18.5" fill="none" stroke="#FBBF24" strokeWidth="1.5" />
+                                    <path d="M13.5 19 L17 17.5 L17 23.5 L13.5 25 Z" fill="#FBBF24" stroke="#D97706" strokeWidth="0.5" />
+                                  </svg>
+                                </motion.div>
+                                {/* جسم الإبرة المذهّب المدبب نحو المركز */}
+                                <svg width="16" height="86" viewBox="0 0 16 86" className="-mt-1 drop-shadow-[0_4px_8px_rgba(0,0,0,0.65)]">
+                                  <polygon
+                                    points="8,0 14,86 8,78 2,86"
+                                    fill={isAligned ? '#34D399' : '#FBBF24'}
+                                  />
+                                  <polygon
+                                    points="8,0 14,86 8,78"
+                                    fill={isAligned ? '#10B981' : '#D97706'}
+                                  />
+                                </svg>
+                              </div>
+
+                              {/* ذيل الموازنة الخلفي للشوكة */}
+                              <div className="flex flex-col items-center pb-5">
+                                <div className="w-1.5 h-16 rounded-full bg-gradient-to-b from-amber-500/60 via-slate-500/40 to-transparent" />
+                              </div>
+                            </div>
+                          </motion.div>
+                        )}
+                      </div>
+
+                      {/* خط المحاذاة البصري الثابت نحو رأس الهاتف */}
+                      <div
+                        className={`absolute top-5 left-1/2 -translate-x-1/2 w-[2px] h-24 z-10 pointer-events-none transition-colors duration-300 ${
+                          isAligned ? 'bg-gradient-to-b from-emerald-400/80 to-transparent' : 'bg-gradient-to-b from-amber-400/40 to-transparent'
+                        }`}
+                      />
+
+                      {/* المحور المركزي المذهّب */}
+                      <div
+                        className={`relative w-7 h-7 rounded-full shadow-lg z-30 flex items-center justify-center border-2 transition-colors ${
+                          isAligned
+                            ? 'bg-gradient-to-br from-emerald-300 via-emerald-500 to-teal-700 border-emerald-100'
+                            : 'bg-gradient-to-br from-amber-200 via-amber-400 to-amber-700 border-amber-100'
+                        }`}
+                      >
+                        <div className="w-2.5 h-2.5 bg-slate-950 rounded-full border border-amber-300/60"></div>
                       </div>
                     </div>
 
-                    {/* بطاقة الحالة والنتيجة */}
+                    {/* شريط قراءة زاوية رأس الهاتف وزاوية القبلة بشكل منفصل وواضح أسفل البوصلة */}
+                    <div className="w-full grid grid-cols-2 gap-2 mb-2">
+                      <div className="bg-slate-900 text-amber-300 rounded-2xl px-3 py-2 border border-amber-500/30 flex items-center justify-between shadow-xs">
+                        <span className="text-[10px] font-bold text-slate-300">رأس الهاتف</span>
+                        <span className="text-xs font-black tabular-nums">
+                          {Math.round(rawHeading)}° ({headingCardinal})
+                        </span>
+                      </div>
+                      <div className={`rounded-2xl px-3 py-2 border flex items-center justify-between shadow-xs ${
+                        isAligned
+                          ? 'bg-emerald-950 text-emerald-300 border-emerald-400/50'
+                          : 'bg-amber-50 text-amber-950 border-amber-300/80'
+                      }`}>
+                        <span className={`text-[10px] font-bold ${isAligned ? 'text-emerald-200' : 'text-amber-800'}`}>اتجاه القبلة</span>
+                        <span className="text-xs font-black tabular-nums">
+                          {qiblaDirection !== null ? `${Math.round(qiblaDirection)}°` : '--'} ({qiblaCardinal || '--'})
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* شريط الجهات الأربع لمعرفة اتجاه رأس الهاتف الحالي وموقع القبلة */}
+                    <div className="w-full grid grid-cols-4 gap-1.5 mt-0.5 mb-1">
+                      {cardinalDirections.map((dir) => {
+                        const isFacing = Math.abs(shortestAngleDiff(rawHeading, dir.deg)) <= 45;
+                        const hasQibla = qiblaDirection !== null && Math.abs(shortestAngleDiff(qiblaDirection, dir.deg)) <= 45;
+                        return (
+                          <div
+                            key={dir.short}
+                            className={`rounded-xl px-2 py-1.5 text-center border transition-all ${
+                              isFacing
+                                ? 'bg-slate-900 text-amber-300 border-amber-400 shadow-sm'
+                                : hasQibla
+                                  ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                  : 'bg-slate-50 text-slate-500 border-slate-200/80'
+                            }`}
+                          >
+                            <div className="text-[11px] font-black leading-tight">{dir.label}</div>
+                            <div className="text-[9px] font-bold opacity-85 tabular-nums">
+                              {dir.deg}° {hasQibla ? '· القبلة' : isFacing ? '· أمامك' : ''}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* بطاقة الحالة والنتيجة والتوجيه الدقيق */}
                     <div className="w-full mt-2">
                       <div className={`p-3.5 rounded-2xl border transition-all duration-500 shadow-sm ${
                         isAligned 
@@ -764,12 +871,18 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
                           </div>
                           <div className="flex-1">
                             <h4 className={`font-black text-sm ${isAligned ? 'text-amber-400' : 'text-slate-900'}`}>
-                              {isAligned ? 'تم توجيه القبلة بنجاح!' : 'قم بتدوير الهاتف نحو الكعبة'}
+                              {isAligned
+                                ? 'رأس الهاتف متجه نحو القبلة تماماً!'
+                                : qiblaDirection !== null
+                                  ? signedQiblaDelta > 0
+                                    ? `أدر رأس الهاتف لليمين بمقدار ${Math.round(Math.abs(signedQiblaDelta))}°`
+                                    : `أدر رأس الهاتف لليسار بمقدار ${Math.round(Math.abs(signedQiblaDelta))}°`
+                                  : 'وجّه رأس الهاتف نحو إبرة الكعبة'}
                             </h4>
                             <p className={`text-xs leading-relaxed ${isAligned ? 'text-emerald-100 font-medium' : 'text-slate-500'}`}>
                               {isAligned 
-                                ? 'أنت الآن باتجاه الكعبة المشرفة تماماً. تقبل الله طاعتكم.' 
-                                : 'حرك هاتفك ببطء في حركة دائرية حتى تتطابق إبرة الكعبة مع المؤشر العلوي.'}
+                                ? 'أنت الآن باتجاه الكعبة المشرفة تماماً برأس الهاتف. تقبل الله طاعتكم.' 
+                                : `اتجاهك الآن: ${headingCardinal} (${Math.round(rawHeading)}°) — والقبلة نحو ${qiblaCardinal} (${qiblaDirection !== null ? Math.round(qiblaDirection) : '--'}°).`}
                             </p>
                           </div>
                         </div>
@@ -879,37 +992,44 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
                     )}
                   </div>
 
-                  {/* رسم توضيحي ثنائي الأبعاد مخصص لمؤشر القبلة بالنسبة للشمال */}
-                  <div className="relative w-48 h-48 mx-auto flex items-center justify-center my-2">
-                    <div className="absolute inset-0 rounded-full border-2 border-dashed border-amber-400/30 flex items-center justify-center">
-                      <div className="absolute top-2 font-black text-amber-400 text-xs">ش (الشمال)</div>
-                      <div className="absolute bottom-2 font-bold text-slate-400 text-[10px]">ج</div>
-                      <div className="absolute right-2 font-bold text-slate-400 text-[10px]">ق</div>
-                      <div className="absolute left-2 font-bold text-slate-400 text-[10px]">غ</div>
+                  {/* رسم توضيحي احترافي لمؤشر القبلة مع الجهات الأربع (الشمال، الشرق، الجنوب، الغرب) */}
+                  <div dir="ltr" className="relative w-56 h-56 mx-auto flex items-center justify-center my-2 select-none">
+                    <div className="absolute inset-0 rounded-full border-2 border-[#d4af37]/50 bg-gradient-to-b from-[#062b22]/80 to-[#02120e]/90 shadow-inner flex items-center justify-center">
+                      <svg className="absolute inset-2 w-[calc(100%-16px)] h-[calc(100%-16px)] text-amber-400/20 pointer-events-none" viewBox="0 0 100 100">
+                        <circle cx="50" cy="50" r="46" fill="none" stroke="currentColor" strokeWidth="0.6" strokeDasharray="2 2" />
+                        <line x1="50" y1="8" x2="50" y2="92" stroke="currentColor" strokeWidth="0.5" />
+                        <line x1="8" y1="50" x2="92" y2="50" stroke="currentColor" strokeWidth="0.5" />
+                        <rect x="24" y="24" width="52" height="52" fill="none" stroke="currentColor" strokeWidth="0.5" />
+                        <rect x="24" y="24" width="52" height="52" fill="none" stroke="currentColor" strokeWidth="0.5" transform="rotate(45 50 50)" />
+                      </svg>
+                      <span className="absolute top-2 font-black text-amber-300 text-[11px] px-1.5 py-0.5 rounded bg-slate-950/70 border border-amber-400/30">الشمال</span>
+                      <span className="absolute bottom-2 font-bold text-slate-200 text-[10px] px-1.5 py-0.5 rounded bg-slate-950/60">الجنوب</span>
+                      <span className="absolute right-2 font-bold text-amber-200 text-[10px] px-1.5 py-0.5 rounded bg-slate-950/60">الشرق</span>
+                      <span className="absolute left-2 font-bold text-amber-200 text-[10px] px-1.5 py-0.5 rounded bg-slate-950/60">الغرب</span>
                     </div>
 
-                    {/* إبرة اتجاه الشمال */}
-                    <div className="absolute top-6 w-1 h-14 bg-red-500 rounded-t-full shadow-sm"></div>
+                    {/* خط اتجاه الشمال الحقيقي */}
+                    <div className="absolute top-8 w-[2px] h-14 bg-gradient-to-b from-rose-400 to-transparent rounded-full" />
 
                     {/* إبرة القبلة المحسوبة */}
                     {qiblaDirection !== null && (
                       <div 
-                        className="absolute w-full h-full flex flex-col items-center justify-start pointer-events-none p-2"
+                        className="absolute w-full h-full flex flex-col items-center justify-start pointer-events-none p-3"
                         style={{ transform: `rotate(${qiblaDirection}deg)` }}
                       >
                         <div className="flex flex-col items-center">
-                          <div className="w-8 h-8 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center shadow-lg font-bold text-xs border border-white">
+                          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-amber-300 to-amber-500 text-slate-950 flex items-center justify-center shadow-lg font-bold text-xs border border-amber-100">
                             🕋
                           </div>
-                          <div className="w-1 h-16 bg-gradient-to-b from-amber-400 to-transparent rounded-full mt-1"></div>
+                          <div className="w-1 h-16 bg-gradient-to-b from-amber-400 to-transparent rounded-full mt-0.5"></div>
                         </div>
                       </div>
                     )}
 
-                    <div className="w-4 h-4 bg-amber-400 rounded-full shadow-md z-10 border-2 border-slate-950"></div>
+                    <div className="w-4 h-4 bg-gradient-to-br from-amber-300 to-amber-500 rounded-full shadow-md z-10 border-2 border-slate-950"></div>
                   </div>
 
-                  <p className="text-center text-[11px] text-slate-300 font-medium mt-2">
+                  <p className="text-center text-[11px] text-slate-300 font-medium mt-2 tabular-nums">
                     قم بتوجيه أعلى هاتفك نحو اتجاه <strong className="text-amber-400 font-bold">{qiblaCardinal} ({qiblaDirection !== null ? Math.round(qiblaDirection) : 0}°)</strong> بالنسبة لجهة الشمال في منطقتك.
                   </p>
                 </div>
@@ -961,7 +1081,7 @@ export const QiblaModal: React.FC<QiblaModalProps> = ({
                 <RotateCcw size={12} />
                 <span>كيفية معايرة البوصلة؟</span>
               </button>
-              <span>دقة الحساب: متناهية (Adhan High Precision)</span>
+              <span>دقة الحساب: الدائرة الكبرى (Great Circle)</span>
             </div>
 
             {/* دليل المعايرة عند الضغط */}

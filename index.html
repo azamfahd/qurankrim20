@@ -53,25 +53,13 @@
           window.addEventListener('resize', setVh, { passive: true });
           window.addEventListener('orientationchange', setVh, { passive: true });
 
-          // Flex gap detection
-          var f = document.createElement('div');
-          f.style.cssText = 'display:flex;gap:1px;position:absolute;top:-9999px;';
-          f.appendChild(document.createElement('div'));
-          f.appendChild(document.createElement('div'));
-          (document.body || docEl).appendChild(f);
-          var supportedGap = f.children[1].getBoundingClientRect().left - f.children[0].getBoundingClientRect().right === 1 || f.scrollHeight === 1;
-          f.remove();
-          if (!supportedGap) docEl.classList.add('no-flex-gap');
-
-          // Backdrop filter detection
+          // Non-blocking CSS Feature Detection
           var hasBackdrop = window.CSS && CSS.supports && (CSS.supports('backdrop-filter', 'blur(1px)') || CSS.supports('-webkit-backdrop-filter', 'blur(1px)'));
           if (!hasBackdrop) docEl.classList.add('no-backdrop-filter');
 
-          // dvh detection
           var hasDvh = window.CSS && CSS.supports && CSS.supports('min-height', '100dvh');
           if (!hasDvh) docEl.classList.add('no-dvh');
 
-          // Aspect ratio detection
           var hasAspect = window.CSS && CSS.supports && CSS.supports('aspect-ratio', '1 / 1');
           if (!hasAspect) docEl.classList.add('no-aspect-ratio');
         } catch(e) {}
@@ -122,17 +110,17 @@
     
     <!-- Open Graph / Facebook -->
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://anis-al-qulub.web.app/" />
+    <meta property="og:url" content="https://qurankrim20.netlify.app/" />
     <meta property="og:title" content="أنيس القلوب - رفيقك القرآني" />
     <meta property="og:description" content="رفيقك القرآني للتدبر والمواساة. آيات قرآنية تواسي قلبك وتجيب على تساؤلاتك." />
-    <meta property="og:image" content="https://anis-al-qulub.web.app/app-icon.svg" />
+    <meta property="og:image" content="https://qurankrim20.netlify.app/app-icon.svg" />
     
     <!-- Twitter -->
     <meta property="twitter:card" content="summary_large_image" />
-    <meta property="twitter:url" content="https://anis-al-qulub.web.app/" />
+    <meta property="twitter:url" content="https://qurankrim20.netlify.app/" />
     <meta property="twitter:title" content="أنيس القلوب - رفيقك القرآني" />
     <meta property="twitter:description" content="رفيقك القرآني للتدبر والمواساة. آيات قرآنية تواسي قلبك وتجيب على تساؤلاتك." />
-    <meta property="twitter:image" content="https://anis-al-qulub.web.app/app-icon.svg" />
+    <meta property="twitter:image" content="https://qurankrim20.netlify.app/app-icon.svg" />
 
     <!-- Web App Manifest -->
     <link rel="manifest" href="/manifest.json" />
@@ -157,13 +145,20 @@
     <!-- 100% Offline Local Bundled Fonts for High Performance & Offline APK -->
     <link rel="stylesheet" href="/fonts/local-fonts.css" />
 
-    <!-- Google Analytics (gtag.js) -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-JF6G1NEPWT"></script>
+    <!-- Deferred Google Analytics (gtag.js) so startup paint & bundle loading aren't delayed -->
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
       gtag('js', new Date());
       gtag('config', 'G-JF6G1NEPWT');
+      window.addEventListener('load', function() {
+        setTimeout(function() {
+          var s = document.createElement('script');
+          s.async = true;
+          s.src = 'https://www.googletagmanager.com/gtag/js?id=G-JF6G1NEPWT';
+          document.head.appendChild(s);
+        }, 1500);
+      }, { once: true });
     </script>
 
     <style>

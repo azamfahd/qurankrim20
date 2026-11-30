@@ -8,7 +8,7 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { AdminService, SystemAnnouncement, AppVersionConfig } from './adminService';
-import { AppUpdateService, PUBLISHED_DOMAIN_URL } from './appUpdateService';
+import { AppUpdateService, PUBLISHED_DOMAIN_URL, GITHUB_RELEASE_OTA_URL } from './appUpdateService';
 import { getInstalledAppInfo } from './appVersioning';
 import { GITHUB_RELEASE_APK_URL } from '../utils/apkConfig';
 
@@ -29,10 +29,13 @@ export const BROADCAST_CHANNEL_NAME = 'anis_appsync_channel';
 export interface AppSyncVersionData {
   version: string;
   versionCode?: number;
+  minNativeVersionCode?: number;
   title?: string;
   releaseNotes?: string;
   sizeFormatted?: string;
   apkSize?: string;
+  otaUrl?: string;
+  otaSizeFormatted?: string;
   downloadUrl?: string;
   updateUrl?: string;
   mirrorUrl?: string;
@@ -45,7 +48,9 @@ export interface AppSyncVersionData {
 export interface AppSyncCheckResult {
   hasUpdate: boolean;
   isHotUpdate: boolean;
+  isNativeOta?: boolean;
   isApkUpdate: boolean;
+  requiresFullApk?: boolean;
   currentVersion: string;
   currentBuildNumber: number | null;
   remoteVersion: string;
@@ -159,10 +164,13 @@ export class AppSyncService {
       const normalized: AppSyncVersionData = {
         version: info.version,
         versionCode: info.versionCode,
+        minNativeVersionCode: info.minNativeVersionCode,
         title: info.title,
         releaseNotes: info.releaseNotes,
         sizeFormatted: info.sizeFormatted,
         apkSize: info.apkSize,
+        otaUrl: info.otaUrl || undefined,
+        otaSizeFormatted: info.otaSizeFormatted,
         downloadUrl: info.downloadUrl || GITHUB_RELEASE_APK_URL,
         updateUrl: info.updateUrl || GITHUB_RELEASE_APK_URL,
         mirrorUrl: `${MIRROR_DOMAIN_URL}/app-release.apk`,
@@ -198,23 +206,24 @@ export class AppSyncService {
     }
 
     const runCheck = async (): Promise<AppSyncCheckResult> => {
-      const { version: currentVersion, buildNumber: currentBuildNumber } = await AppUpdateService.getCurrentAppMetadata();
-      const { data: remoteData, source } = await this.fetchVersionJson(forceFresh);
+      const coreResult = await AppUpdateService.checkForUpdates();
       const checkTimestamp = Date.now();
 
       try {
         localStorage.setItem(STORAGE_KEYS.LAST_CHECK_TS, checkTimestamp.toString());
       } catch {}
 
-      if (!remoteData || !remoteData.version) {
+      if (!coreResult.details || !coreResult.details.version) {
         const emptyResult: AppSyncCheckResult = {
           hasUpdate: false,
           isHotUpdate: false,
+          isNativeOta: false,
           isApkUpdate: false,
-          currentVersion,
-          currentBuildNumber,
-          remoteVersion: currentVersion,
-          sourceDomain: source,
+          requiresFullApk: false,
+          currentVersion: coreResult.currentVersion,
+          currentBuildNumber: coreResult.currentBuildNumber,
+          remoteVersion: coreResult.currentVersion,
+          sourceDomain: 'none',
           data: null,
           checkedAt: checkTimestamp
         };
@@ -222,33 +231,45 @@ export class AppSyncService {
         return emptyResult;
       }
 
-      const isNative = Capacitor.isNativePlatform();
-      const hasNewerVersion = this.isNewer(currentVersion, remoteData.version);
-      const remoteBuildNumber = Number(remoteData.versionCode);
-      const hasNewerBuild = currentBuildNumber !== null &&
-        Number.isSafeInteger(remoteBuildNumber) &&
-        remoteBuildNumber > currentBuildNumber;
-      const lastInstalledTs = parseInt(localStorage.getItem('anis_last_update_ts') || '0', 10);
-      const hasNewerTimestamp = !isNative &&
-        Boolean(remoteData.timestamp) &&
-        Number(remoteData.timestamp) > lastInstalledTs &&
-        lastInstalledTs > 0;
+      const d = coreResult.details;
+      const normalizedData: AppSyncVersionData = {
+        version: d.version,
+        versionCode: d.versionCode,
+        minNativeVersionCode: d.minNativeVersionCode,
+        title: d.title,
+        releaseNotes: d.releaseNotes,
+        sizeFormatted: d.sizeFormatted,
+        apkSize: d.apkSize,
+        otaUrl: d.otaUrl || undefined,
+        otaSizeFormatted: d.otaSizeFormatted,
+        downloadUrl: d.downloadUrl || GITHUB_RELEASE_APK_URL,
+        updateUrl: d.updateUrl || GITHUB_RELEASE_APK_URL,
+        mirrorUrl: `${MIRROR_DOMAIN_URL}/app-release.apk`,
+        timestamp: d.timestamp,
+        apkUpdated: d.releaseDate,
+        updateType: d.updateType,
+        features: d.features
+      };
 
-      const hasUpdate = hasNewerVersion || hasNewerBuild || Boolean(hasNewerTimestamp);
+      try {
+        localStorage.setItem(STORAGE_KEYS.VERSION_CACHE, JSON.stringify(normalizedData));
+      } catch {}
 
       const updateResult: AppSyncCheckResult = {
-        hasUpdate,
-        isHotUpdate: !isNative && remoteData.updateType !== 'apk',
-        isApkUpdate: isNative || Boolean(remoteData.downloadUrl || remoteData.updateUrl),
-        currentVersion,
-        currentBuildNumber,
-        remoteVersion: remoteData.version,
-        sourceDomain: source,
-        data: remoteData,
+        hasUpdate: coreResult.hasUpdate,
+        isHotUpdate: coreResult.isHotUpdate,
+        isNativeOta: coreResult.isNativeOta,
+        isApkUpdate: coreResult.isApkUpdate,
+        requiresFullApk: coreResult.requiresFullApk,
+        currentVersion: coreResult.currentVersion,
+        currentBuildNumber: coreResult.currentBuildNumber,
+        remoteVersion: coreResult.remoteVersion,
+        sourceDomain: PUBLISHED_DOMAIN_URL,
+        data: normalizedData,
         checkedAt: checkTimestamp
       };
 
-      if (hasUpdate) {
+      if (updateResult.hasUpdate) {
         this.dispatchUpdateSignal(updateResult);
       }
 
@@ -446,8 +467,27 @@ export class AppSyncService {
 
   // --- Internal Handlers ---
 
+  private static adminListenersBound = false;
+
   private static bindAdminSyncListeners(): void {
-    AdminService.subscribeToVersionConfig((versionConfig) => {
+    if (this.adminListenersBound) return;
+    this.adminListenersBound = true;
+
+    // Immediately hydrate any cached announcement from localStorage without opening sockets yet
+    try {
+      const cachedAnn = localStorage.getItem('anis_system_announcement_cache');
+      if (cachedAnn) {
+        const parsed = JSON.parse(cachedAnn) as AppSyncAlertPayload;
+        this.latestAlert = parsed;
+        this.alertListeners.forEach((l) => {
+          try { l(parsed); } catch {}
+        });
+      }
+    } catch {}
+
+    // Defer Realtime WebSocket subscriptions until initial paint & hydration settle
+    setTimeout(() => {
+      AdminService.subscribeToVersionConfig((versionConfig) => {
       if (!versionConfig?.latestVersion) return;
 
       void (async () => {
@@ -498,12 +538,13 @@ export class AppSyncService {
       if (payload && payload.active && typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('app-sync-alert', { detail: payload }));
       }
-      this.alertListeners.forEach((l) => {
-        try {
-          l(payload);
-        } catch {}
+        this.alertListeners.forEach((l) => {
+          try {
+            l(payload);
+          } catch {}
+        });
       });
-    });
+    }, 2500);
   }
 
   private static handleBroadcastMessage(message: any): void {
@@ -534,7 +575,7 @@ export class AppSyncService {
 if (typeof window !== 'undefined') {
   setTimeout(() => {
     AppSyncService.init();
-  }, 1200);
+  }, 2500);
 }
 
 export const AppSync = AppSyncService;

@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Download, RefreshCw, Smartphone, Sparkles, X,
   CheckCircle2, Zap, Check, Rocket, ExternalLink, ShieldAlert
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AppUpdateService, AppVersionInfo } from '../services/appUpdateService';
+import { getStagedOtaBundle } from '../services/nativeOtaService';
 import { GITHUB_RELEASE_APK_URL } from '../utils/apkConfig';
 
 interface InAppUpdateModalProps {
@@ -12,7 +13,9 @@ interface InAppUpdateModalProps {
   onClose: () => void;
   updateInfo: AppVersionInfo | null;
   isHotUpdate: boolean;
+  isNativeOta?: boolean;
   isApkUpdate: boolean;
+  requiresFullApk?: boolean;
   currentVersion: string;
   currentBuildNumber?: number | null;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
@@ -23,7 +26,9 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
   onClose,
   updateInfo,
   isHotUpdate,
+  isNativeOta = false,
   isApkUpdate,
+  requiresFullApk = false,
   currentVersion,
   currentBuildNumber,
   onShowToast
@@ -33,6 +38,33 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
   const [hotStatusText, setHotStatusText] = useState('');
   const [isHotUpdateCompleted, setIsHotUpdateCompleted] = useState(false);
 
+  // Reflect background pre-staged Native OTA bundle automatically if already downloaded, or reset for a new version
+  useEffect(() => {
+    if (!isOpen || !updateInfo?.version) return;
+
+    const syncStaged = () => {
+      if (isNativeOta) {
+        const staged = getStagedOtaBundle();
+        if (staged && staged.version === updateInfo.version) {
+          setIsUpdatingHot(true);
+          setHotProgress(100);
+          setHotStatusText('تم تنزيل التحديث في الخلفية بنجاح وجاهز للتفعيل!');
+          setIsHotUpdateCompleted(true);
+          return;
+        }
+      }
+      setIsUpdatingHot(false);
+      setHotProgress(0);
+      setHotStatusText('');
+      setIsHotUpdateCompleted(false);
+    };
+
+    syncStaged();
+    const onOtaReady = () => syncStaged();
+    window.addEventListener('app-ota-ready', onOtaReady);
+    return () => window.removeEventListener('app-ota-ready', onOtaReady);
+  }, [isOpen, isNativeOta, updateInfo?.version]);
+
   if (!isOpen || !updateInfo) return null;
 
   const apkDownloadHref = updateInfo.downloadUrl || updateInfo.updateUrl || GITHUB_RELEASE_APK_URL;
@@ -40,19 +72,25 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
   const handleApplyHotUpdate = async () => {
     setIsUpdatingHot(true);
     setHotProgress(10);
-    setHotStatusText('جاري بدء تحديث الميزات داخل التطبيق...');
+    setHotStatusText(
+      isNativeOta
+        ? 'جاري تنزيل حزمة التحديث الهوائي داخل التطبيق...'
+        : 'جاري بدء تحديث الميزات داخل التطبيق...'
+    );
 
     const success = await AppUpdateService.applyInAppHotUpdate((progress, statusText) => {
       setHotProgress(progress);
       setHotStatusText(statusText);
-    });
+    }, updateInfo);
 
     if (success) {
       const newVer = updateInfo.version || currentVersion;
-      localStorage.setItem('anis_hot_updated_version', newVer);
+      if (!isNativeOta) {
+        localStorage.setItem('anis_hot_updated_version', newVer);
+      }
       window.dispatchEvent(new CustomEvent('app-update-completed', { detail: { version: newVer } }));
       setIsHotUpdateCompleted(true);
-      onShowToast?.('تم تثبيت التحديث والميزات الجديدة بنجاح!', 'success');
+      onShowToast?.('تم تجهيز التحديث والميزات الجديدة بنجاح!', 'success');
     } else {
       setIsUpdatingHot(false);
       onShowToast?.('تعذر إكمال التحديث الفوري، يمكنك تحميل ملف الـ APK بدلاً من ذلك.', 'error');
@@ -67,6 +105,8 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
   const handleFinishAndReload = () => {
     AppUpdateService.reloadApp();
   };
+
+  const showFullApkPrimary = !isHotUpdate || requiresFullApk;
 
   return (
     <AnimatePresence>
@@ -94,7 +134,7 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
           <div className="absolute bottom-0 left-0 w-48 h-48 bg-emerald-400/10 rounded-full blur-3xl pointer-events-none" />
 
           {/* Close button */}
-          {!isUpdatingHot && (
+          {(!isUpdatingHot || isHotUpdateCompleted) && (
             <button
               onClick={onClose}
               className="absolute top-4 left-4 p-2 text-emerald-200/70 hover:text-white hover:bg-white/10 rounded-full transition-colors cursor-pointer z-10"
@@ -159,7 +199,7 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
             </div>
           )}
 
-          {/* Live In-App Update Progress (Web OTA) */}
+          {/* Live In-App Update Progress (Native OTA or Web OTA) */}
           {isUpdatingHot && (
             <div className="mt-5 p-4 rounded-2xl bg-black/40 border border-amber-400/40 space-y-3">
               <div className="flex items-center justify-between text-xs">
@@ -183,7 +223,7 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
 
               {isHotUpdateCompleted && (
                 <p className="text-xs text-emerald-300 font-bold text-center pt-1">
-                  ✨ تم تنزيل الميزات بنجاح! اضغط الزر أدناه لتفعيل التحديث فوراً.
+                  ✨ تم تنزيل التحديث بنجاح! اضغط الزر أدناه لتفعيله فوراً دون متصفح أو إعادة تثبيت.
                 </p>
               )}
             </div>
@@ -192,16 +232,24 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
           {/* Action Buttons */}
           <div className="mt-5 pt-3 border-t border-emerald-500/30 flex flex-col gap-2.5">
             {isHotUpdateCompleted && isHotUpdate ? (
-              <button
-                onClick={handleFinishAndReload}
-                className="w-full flex items-center justify-center gap-2.5 py-3 px-5 rounded-2xl text-slate-950 font-black text-sm shadow-xl cursor-pointer hover:brightness-110 active:scale-98 transition-all"
-                style={{
-                  background: 'linear-gradient(135deg, #fef08a 0%, #eab308 50%, #ca8a04 100%)'
-                }}
-              >
-                <Rocket size={18} className="stroke-[2.5]" />
-                <span>إعادة التشغيل وتفعيل التحديث الآن</span>
-              </button>
+              <>
+                <button
+                  onClick={handleFinishAndReload}
+                  className="w-full flex items-center justify-center gap-2.5 py-3 px-5 rounded-2xl text-slate-950 font-black text-sm shadow-xl cursor-pointer hover:brightness-110 active:scale-98 transition-all"
+                  style={{
+                    background: 'linear-gradient(135deg, #fef08a 0%, #eab308 50%, #ca8a04 100%)'
+                  }}
+                >
+                  <Rocket size={18} className="stroke-[2.5]" />
+                  <span>تفعيل التحديث وإعادة التشغيل الآن</span>
+                </button>
+                <button
+                  onClick={onClose}
+                  className="w-full py-2 text-center text-xs text-emerald-300/70 hover:text-emerald-100 transition-colors cursor-pointer"
+                >
+                  تفعيله تلقائياً عند إغلاق التطبيق لاحقاً
+                </button>
+              </>
             ) : !isUpdatingHot ? (
               <>
                 {isHotUpdate && (
@@ -214,8 +262,16 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
                   >
                     <Zap size={18} className="stroke-[2.5] text-slate-950" />
                     <div className="flex flex-col items-start leading-tight">
-                      <span>تحديث موارد الموقع الآن</span>
-                      <span className="text-[10px] font-bold text-slate-800 opacity-90">تحديث واجهة الويب دون استبدال ملف APK</span>
+                      <span>
+                        {isNativeOta
+                          ? `تحديث التطبيق تلقائياً الآن (v${updateInfo.version})`
+                          : 'تحديث موارد الموقع الآن'}
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-800 opacity-90">
+                        {isNativeOta
+                          ? `تحديث هوائي مباشر داخل التطبيق بدون متصفح${updateInfo.otaSizeFormatted ? ` • ${updateInfo.otaSizeFormatted}` : ''}`
+                          : 'تحديث واجهة الويب دون استبدال ملف APK'}
+                      </span>
                     </div>
                   </button>
                 )}
@@ -225,37 +281,43 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
                     <button
                       onClick={handleDownloadApk}
                       className={`w-full flex items-center justify-center gap-2.5 py-3 px-5 rounded-2xl font-black text-sm shadow-xl transition-all cursor-pointer ${
-                        !isHotUpdate
+                        showFullApkPrimary
                           ? 'text-slate-950 border border-amber-200 hover:brightness-110'
                           : 'text-emerald-100 bg-emerald-900/60 hover:bg-emerald-800/80 border border-emerald-500/30 hover:border-amber-400/50 text-xs py-2.5'
                       }`}
-                      style={!isHotUpdate ? {
+                      style={showFullApkPrimary ? {
                         background: 'linear-gradient(135deg, #fef08a 0%, #eab308 50%, #ca8a04 100%)'
                       } : undefined}
                     >
                       <Smartphone size={17} />
-                      <span>تنزيل APK الجديد (v{updateInfo.version})</span>
+                      <span>
+                        {showFullApkPrimary
+                          ? `تنزيل APK الجديد (v${updateInfo.version})`
+                          : `أو تنزيل ملف APK الكامل يدوياً (v${updateInfo.version})`}
+                      </span>
                       <Download size={16} />
                     </button>
 
-                    <div className="rounded-xl bg-black/25 border border-emerald-500/20 p-2.5 space-y-1.5">
-                      <div className="flex items-start gap-2 text-[11px] text-amber-200/95 leading-relaxed">
-                        <ShieldAlert size={14} className="text-amber-300 shrink-0 mt-0.5" />
-                        <span>
-                          ملاحظة مهمة: تنزيل ملف APK لا يثبته تلقائياً؛ بعد انتهاء التحميل افتح الملف وأكّد خيار <strong>التثبيت / التحديث</strong> في Android.
-                        </span>
+                    {showFullApkPrimary && (
+                      <div className="rounded-xl bg-black/25 border border-emerald-500/20 p-2.5 space-y-1.5">
+                        <div className="flex items-start gap-2 text-[11px] text-amber-200/95 leading-relaxed">
+                          <ShieldAlert size={14} className="text-amber-300 shrink-0 mt-0.5" />
+                          <span>
+                            ملاحظة مهمة: تنزيل ملف APK لا يثبته تلقائياً؛ بعد انتهاء التحميل افتح الملف وأكّد خيار <strong>التثبيت / التحديث</strong> في Android. (بعد هذه الترقية ستصلك التحديثات القادمة تلقائياً داخل التطبيق!).
+                          </span>
+                        </div>
+                        <a
+                          href={apkDownloadHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-center justify-between gap-2 text-[10px] text-emerald-200/85 hover:text-amber-200 font-mono bg-emerald-950/60 px-2.5 py-1.5 rounded-lg border border-emerald-500/20 truncate"
+                          dir="ltr"
+                        >
+                          <span className="truncate">{apkDownloadHref}</span>
+                          <ExternalLink size={12} className="shrink-0" />
+                        </a>
                       </div>
-                      <a
-                        href={apkDownloadHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center justify-between gap-2 text-[10px] text-emerald-200/85 hover:text-amber-200 font-mono bg-emerald-950/60 px-2.5 py-1.5 rounded-lg border border-emerald-500/20 truncate"
-                        dir="ltr"
-                      >
-                        <span className="truncate">{apkDownloadHref}</span>
-                        <ExternalLink size={12} className="shrink-0" />
-                      </a>
-                    </div>
+                    )}
                   </div>
                 )}
 

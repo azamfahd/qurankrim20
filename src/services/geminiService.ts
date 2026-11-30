@@ -1,7 +1,6 @@
 import { QuranResponse, UserSettings, Verse, ChatMessage } from '../types';
 import { Capacitor } from '@capacitor/core';
 import { QuranDataService } from './quranDataService';
-import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 
 // Intelligent Arabic prompt caching system to reduce network latency and prevent API quota limits
 export const SYNCED_KEY_STORAGE = 'anis_synced_default_gemini_key';
@@ -68,15 +67,6 @@ export async function syncDefaultApiKeyFromWeb(): Promise<string | null> {
   return null;
 }
 
-// Background sync on app boot only if no API key is already available
-if (typeof window !== 'undefined' && !getPrioritizedGeminiKey()) {
-  setTimeout(() => {
-    if (!getPrioritizedGeminiKey()) {
-      syncDefaultApiKeyFromWeb().catch(() => {});
-    }
-  }, 1500);
-}
-
 
 
 export class QuranChatSession {
@@ -121,6 +111,7 @@ export class QuranChatSession {
       throw new Error("NO_API_KEY_FOUND");
     }
 
+    const { GoogleGenAI, Type, ThinkingLevel } = await import('@google/genai');
     const ai = new GoogleGenAI({ apiKey: key });
 
     const responseSchema = {
