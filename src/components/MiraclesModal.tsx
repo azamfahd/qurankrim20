@@ -21,6 +21,7 @@ import {
   Loader2
 } from 'lucide-react';
 import { miraclesData, MiracleCategory, MiracleItem } from '../data/miracles';
+import { normalizeReciterId } from '../utils/quranAudio';
 import { playSurahAyahSegment, AyahSegmentPlaybackHandle } from '../quran-platform/services/surahSegmentAudio';
 import { NumericalAnalysisViewer } from './NumericalAnalysisViewer';
 import { useAppEvent } from '../services/appEventBus';
@@ -29,8 +30,22 @@ interface MiraclesModalProps {
   isOpen: boolean;
   onClose: () => void;
   isOnline?: boolean;
+  reciter?: string;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'info') => void;
 }
+
+const getStoredSettingsReciter = (): string => {
+  try {
+    const direct = localStorage.getItem('anis_settings_reciter');
+    if (direct) return direct;
+    const savedSettings = localStorage.getItem('anis_settings');
+    if (savedSettings) {
+      const parsed = JSON.parse(savedSettings);
+      if (parsed?.reciter) return parsed.reciter;
+    }
+  } catch {}
+  return 'ar.faresabbad';
+};
 
 const getIcon = (iconName: string) => {
   switch (iconName) {
@@ -47,7 +62,7 @@ const getIcon = (iconName: string) => {
   }
 };
 
-const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline = true, onShowToast }) => {
+const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline = true, reciter, onShowToast }) => {
   const [selectedCategory, setSelectedCategory] = useState<MiracleCategory | null>(() => {
     try {
       const savedId = localStorage.getItem('anis_miracle_selected_category_id');
@@ -61,6 +76,23 @@ const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [isLoadingAudio, setIsLoadingAudio] = useState<string | null>(null);
   const segmentHandleRef = useRef<AyahSegmentPlaybackHandle | null>(null);
+  const [currentReciter, setCurrentReciter] = useState<string>(() => reciter || getStoredSettingsReciter());
+
+  useEffect(() => {
+    if (reciter) setCurrentReciter(reciter);
+  }, [reciter]);
+
+  useEffect(() => {
+    const handleSettingsReciterChange = (e: Event) => {
+      const customEvent = e as CustomEvent<string>;
+      const incoming = customEvent?.detail || getStoredSettingsReciter();
+      if (incoming) setCurrentReciter(incoming);
+    };
+    window.addEventListener('anis_settings_reciter_changed', handleSettingsReciterChange);
+    return () => {
+      window.removeEventListener('anis_settings_reciter_changed', handleSettingsReciterChange);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -126,7 +158,7 @@ const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline
     segmentHandleRef.current = playSurahAyahSegment({
       surahNumber: miracle.surahNumber,
       ayahNumber: miracle.ayahNumber,
-      reciterId: 'ar.alafasy',
+      reciterId: normalizeReciterId(currentReciter),
       onStart: () => {
         setIsLoadingAudio(null);
       },

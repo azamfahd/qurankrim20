@@ -46,9 +46,27 @@ const VIEW_ITEMS: {
 ];
 
 const QuranPlatformContent: React.FC<{ onClose: () => void }> = ({ onClose }) => {
-  const { currentView, setCurrentView, showSettingsModal, setShowSettingsModal, showSurahSettingsModal, setShowAudioModal, isAudioPlaying, playingAyahNumber, isImmersive } = useQuranContext();
+  const { currentView, setCurrentView, showSettingsModal, setShowSettingsModal, showSurahSettingsModal, setShowAudioModal, goBackInMushaf, isAudioPlaying, playingAyahNumber, isImmersive } = useQuranContext();
   const [isNavMenuOpen, setIsNavMenuOpen] = useState(false);
   const navMenuRef = useRef<HTMLDivElement>(null);
+
+  const handleBackStep = useRef<() => boolean>(() => false);
+  handleBackStep.current = () => {
+    if (isNavMenuOpen) {
+      setIsNavMenuOpen(false);
+      return true;
+    }
+    return goBackInMushaf();
+  };
+
+  useEffect(() => {
+    (window as any).__anisQuranBackHandler = () => handleBackStep.current();
+    return () => {
+      if ((window as any).__anisQuranBackHandler) {
+        (window as any).__anisQuranBackHandler = null;
+      }
+    };
+  }, []);
 
   // Close dropdown on click outside
   useEffect(() => {
@@ -66,20 +84,17 @@ const QuranPlatformContent: React.FC<{ onClose: () => void }> = ({ onClose }) =>
     };
   }, [isNavMenuOpen]);
 
-  // Handle escape key (closes dropdown first if open, otherwise closes platform modal)
+  // Handle escape key step-by-step before closing platform modal
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (isNavMenuOpen) {
-          setIsNavMenuOpen(false);
-        } else {
-          onClose();
-        }
+        if (handleBackStep.current()) return;
+        onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose, isNavMenuOpen]);
+  }, [onClose]);
 
   const renderContent = () => {
     switch (currentView) {

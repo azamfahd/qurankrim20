@@ -16,7 +16,149 @@ export class QuranDataService {
   // Static instant data for 0ms initial load
   private static surahsListCache: any[] | null = SURAHS_STATIC_LIST;
   private static pageCache: Record<number, any> = {};
+  private static pendingPageRequests: Record<number, Promise<any>> = {};
   private static metaCache: any = { juzs: JUZS_META_STATIC };
+
+  // In-app bundled Uthmani Quran store (loaded from /data/quran-uthmani.json)
+  private static bundledLoaded = false;
+  private static bundledLoadPromise: Promise<boolean> | null = null;
+  private static bundledFullPayload: any = null;
+  private static bundledSurahsByNumber: Record<number, any> = {};
+  private static bundledSurahsArray: any[] = [];
+  private static bundledPagesByNumber: Record<number, any> = {};
+
+  /**
+   * Single-flight loader for the built-in bundled Quran JSON (/data/quran-uthmani.json).
+   * Ensures 100% offline reading, navigation, and full-text search from first launch.
+   */
+  private static async ensureBundledQuranLoaded(): Promise<boolean> {
+    if (this.bundledLoaded) return true;
+    if (this.bundledLoadPromise) return this.bundledLoadPromise;
+
+    this.bundledLoadPromise = (async () => {
+      try {
+        const baseUrl = (typeof import.meta !== 'undefined' && (import.meta as any).env?.BASE_URL) || '/';
+        const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
+        const candidates = [`${normalizedBase}data/quran-uthmani.json`, './data/quran-uthmani.json', '/data/quran-uthmani.json'];
+
+        let json: any = null;
+        for (const url of candidates) {
+          try {
+            const res = await fetch(url);
+            if (res.ok) {
+              json = await res.json();
+              if (json?.data?.surahs && Array.isArray(json.data.surahs)) {
+                break;
+              }
+            }
+          } catch {
+            // try next candidate
+          }
+        }
+
+        if (!json?.data?.surahs || !Array.isArray(json.data.surahs)) {
+          return false;
+        }
+
+        this.bundledFullPayload = json;
+        const edition = json.data.edition || {
+          identifier: 'quran-uthmani',
+          language: 'ar',
+          name: 'القرآن الكريم بالرسم العثماني'
+        };
+
+        const pageMap: Record<number, any[]> = {};
+        const surahMetaByNumber: Record<number, any> = {};
+        const surahsArr: any[] = [];
+
+        for (const s of json.data.surahs) {
+          this.bundledSurahsByNumber[s.number] = s;
+          surahsArr.push(s);
+
+          const surahMeta = {
+            number: s.number,
+            name: s.name,
+            englishName: s.englishName,
+            englishNameTranslation: s.englishNameTranslation,
+            revelationType: s.revelationType,
+            numberOfAyahs: s.ayahs?.length || s.numberOfAyahs || 0
+          };
+          surahMetaByNumber[s.number] = surahMeta;
+
+          if (Array.isArray(s.ayahs)) {
+            for (const a of s.ayahs) {
+              const p = a.page;
+              if (p) {
+                if (!pageMap[p]) pageMap[p] = [];
+                pageMap[p].push({
+                  ...a,
+                  surah: surahMeta
+                });
+              }
+            }
+          }
+        }
+
+        this.bundledSurahsArray = surahsArr;
+
+        for (let p = 1; p <= 604; p++) {
+          const pageAyahs = pageMap[p] || [];
+          const pageSurahsObj: Record<string, any> = {};
+          for (const a of pageAyahs) {
+            if (a.surah) {
+              pageSurahsObj[a.surah.number] = a.surah;
+            }
+          }
+          const pageData = {
+            number: p,
+            ayahs: pageAyahs,
+            surahs: pageSurahsObj,
+            edition
+          };
+          this.bundledPagesByNumber[p] = pageData;
+          this.pageCache[p] = pageData;
+        }
+
+        this.bundledLoaded = true;
+        return true;
+      } catch (err) {
+        console.warn('Could not load bundled quran-uthmani.json, using cache/network fallback:', err);
+        return false;
+      } finally {
+        if (!this.bundledLoaded) {
+          this.bundledLoadPromise = null;
+        }
+      }
+    })();
+
+    return this.bundledLoadPromise;
+  }
+
+  static getCachedPageSync(pageNumber: number): any | null {
+    return this.pageCache[pageNumber] || this.bundledPagesByNumber[pageNumber] || null;
+  }
+
+  static getCachedSurahSync(surahNumber: number): any | null {
+    return this.bundledSurahsByNumber[surahNumber] || null;
+  }
+
+  static warmUpBundledQuran(): Promise<boolean> {
+    return this.ensureBundledQuranLoaded();
+  }
+
+  static async getAllSurahsWithAyahs(): Promise<any[]> {
+    const loaded = await this.ensureBundledQuranLoaded();
+    if (loaded && this.bundledSurahsArray.length === 114) {
+      return this.bundledSurahsArray;
+    }
+
+    const result: any[] = [];
+    for (let i = 1; i <= 114; i++) {
+      const s = await this.getSurah(i);
+      if (s) result.push(s);
+    }
+    return result;
+  }
 
   /**
    * Helper to perform a cached fetch
@@ -94,22 +236,54 @@ export class QuranDataService {
 
   static async getPage(pageNumber: number) {
     if (this.pageCache[pageNumber]) return this.pageCache[pageNumber];
-    
-    try {
-      const data = await this.cachedFetch(`${API_BASE}/page/${pageNumber}/quran-uthmani`);
-      if (data && data.code === 200) {
-        this.pageCache[pageNumber] = data.data;
-        return data.data;
-      }
-      throw new Error(`Failed to fetch page ${pageNumber}`);
-    } catch (error) {
-      console.error(`Error fetching page ${pageNumber}:`, error);
-      return null;
+    if (this.bundledPagesByNumber[pageNumber]) {
+      this.pageCache[pageNumber] = this.bundledPagesByNumber[pageNumber];
+      return this.bundledPagesByNumber[pageNumber];
     }
+    if (this.pendingPageRequests[pageNumber]) return this.pendingPageRequests[pageNumber];
+
+    const requestPromise = (async () => {
+      try {
+        const bundledOk = await this.ensureBundledQuranLoaded();
+        if (bundledOk && this.bundledPagesByNumber[pageNumber]) {
+          this.pageCache[pageNumber] = this.bundledPagesByNumber[pageNumber];
+          return this.bundledPagesByNumber[pageNumber];
+        }
+
+        const data = await this.cachedFetch(`${API_BASE}/page/${pageNumber}/quran-uthmani`);
+        if (data && data.code === 200) {
+          this.pageCache[pageNumber] = data.data;
+          return data.data;
+        }
+        throw new Error(`Failed to fetch page ${pageNumber}`);
+      } catch (error) {
+        console.error(`Error fetching page ${pageNumber}:`, error);
+        return null;
+      } finally {
+        delete this.pendingPageRequests[pageNumber];
+      }
+    })();
+
+    this.pendingPageRequests[pageNumber] = requestPromise;
+    return requestPromise;
+  }
+
+  static prefetchPage(pageNumber: number) {
+    if (pageNumber < 1 || pageNumber > 604) return;
+    if (this.pageCache[pageNumber] || this.bundledPagesByNumber[pageNumber] || this.pendingPageRequests[pageNumber]) return;
+    this.getPage(pageNumber).catch(() => {});
   }
 
   static async getSurah(surahNumber: number) {
+    if (this.bundledSurahsByNumber[surahNumber]) {
+      return this.bundledSurahsByNumber[surahNumber];
+    }
     try {
+      const bundledOk = await this.ensureBundledQuranLoaded();
+      if (bundledOk && this.bundledSurahsByNumber[surahNumber]) {
+        return this.bundledSurahsByNumber[surahNumber];
+      }
+
       const data = await this.cachedFetch(`${API_BASE}/surah/${surahNumber}/quran-uthmani`);
       if (data && data.code === 200) {
         return data.data;
@@ -237,26 +411,42 @@ export class QuranDataService {
   }
 
   /**
-   * Check if full Quran text & all Tafsirs are cached
+   * Check if full Quran text (built-in) & Tafsirs are cached
    */
   static async checkFullCacheStatus(): Promise<{ isCached: boolean; count: number; total: number }> {
+    const totalExpected = 1518;
+    const bundledBaseline = 720; // 114 surahs + 604 pages + 2 meta built into app bundle
     try {
-      if (!('caches' in window)) return { isCached: false, count: 0, total: 1518 };
+      await this.ensureBundledQuranLoaded();
+      if (!('caches' in window)) {
+        return {
+          isCached: false,
+          count: this.bundledLoaded ? bundledBaseline : 0,
+          total: totalExpected
+        };
+      }
       const cache = await caches.open(TEXT_CACHE_NAME);
       const keys = await cache.keys();
-      
-      const count = keys.filter(k => k.url.includes(API_BASE) || k.url.includes('api.quran.com')).length;
-      const hasUthmani = keys.some(k => k.url.includes('/page/604/quran-uthmani') || k.url.includes('/quran/quran-uthmani'));
+
+      const tafsirKeysCount = keys.filter(
+        k => (k.url.includes(API_BASE) || k.url.includes('api.quran.com')) && !k.url.includes('quran-uthmani') && !k.url.endsWith('/surah') && !k.url.endsWith('/meta')
+      ).length;
+      const apiCount = keys.filter(k => k.url.includes(API_BASE) || k.url.includes('api.quran.com')).length;
+      const hasUthmani = this.bundledLoaded || keys.some(k => k.url.includes('/page/604/quran-uthmani') || k.url.includes('/quran/quran-uthmani'));
       const hasMuyassar = keys.some(k => k.url.includes('ar.muyassar'));
-      const totalExpected = 1518;
+      const effectiveCount = this.bundledLoaded ? Math.max(apiCount, bundledBaseline + tafsirKeysCount) : apiCount;
 
       return {
-        isCached: (hasUthmani && hasMuyassar) || count >= totalExpected - 50,
-        count: Math.min(count, totalExpected),
+        isCached: (hasUthmani && hasMuyassar) || effectiveCount >= totalExpected - 50,
+        count: Math.min(effectiveCount, totalExpected),
         total: totalExpected
       };
     } catch (e) {
-      return { isCached: false, count: 0, total: 1518 };
+      return {
+        isCached: false,
+        count: this.bundledLoaded ? bundledBaseline : 0,
+        total: totalExpected
+      };
     }
   }
 
@@ -328,127 +518,88 @@ export class QuranDataService {
 
       const cache = await caches.open(TEXT_CACHE_NAME);
 
-      // --- STEP 1: Metadata & Surah List (2 fast requests) ---
-      try {
-        const [surahListRes, metaRes] = await Promise.all([
-          this.fetchJsonWithRetry(`${API_BASE}/surah`, signal, 3, 10000).catch(() => null),
-          this.fetchJsonWithRetry(`${API_BASE}/meta`, signal, 3, 10000).catch(() => null)
-        ]);
+      // --- STEP 1: Metadata & Surah List (use static offline data immediately) ---
+      this.surahsListCache = SURAHS_STATIC_LIST;
+      this.metaCache = { juzs: JUZS_META_STATIC };
+      completed += 2;
+      notify();
 
-        if (surahListRes) {
-          this.surahsListCache = surahListRes.data;
-          await cache.put(
-            `${API_BASE}/surah`,
-            new Response(JSON.stringify(surahListRes), { headers: { 'Content-Type': 'application/json' } })
-          );
-        }
-        completed++;
+      // --- STEP 2: Full Quran Text (Use in-app bundled dataset first, fallback to bulk network) ---
+      const bundledReady = await this.ensureBundledQuranLoaded();
+      if (bundledReady && this.bundledFullPayload?.data?.surahs) {
+        completed += 114 + 604;
         notify();
+      } else {
+        const fullQuran = await this.fetchJsonWithRetry(`${API_BASE}/quran/quran-uthmani`, signal, 4, 35000);
+        if (signal?.aborted) throw new Error('Aborted');
 
-        if (metaRes) {
-          this.metaCache = metaRes.data;
+        if (fullQuran && fullQuran.data && Array.isArray(fullQuran.data.surahs)) {
           await cache.put(
-            `${API_BASE}/meta`,
-            new Response(JSON.stringify(metaRes), { headers: { 'Content-Type': 'application/json' } })
-          );
-        }
-        completed++;
-        notify();
-      } catch (err: any) {
-        if (signal?.aborted) throw err;
-      }
-
-      // --- STEP 2: Full Quran Text (1 bulk request -> creates 114 Surahs + 604 Pages) ---
-      const fullQuran = await this.fetchJsonWithRetry(`${API_BASE}/quran/quran-uthmani`, signal, 4, 35000);
-      if (signal?.aborted) throw new Error('Aborted');
-
-      if (fullQuran && fullQuran.data && Array.isArray(fullQuran.data.surahs)) {
-        // Cache full edition URL
-        await cache.put(
-          `${API_BASE}/quran/quran-uthmani`,
-          new Response(JSON.stringify(fullQuran), { headers: { 'Content-Type': 'application/json' } })
-        );
-
-        const pageMap: Record<number, any[]> = {};
-        const surahsByNumber: Record<number, any> = {};
-
-        // Process and cache all 114 Surahs
-        for (const s of fullQuran.data.surahs) {
-          if (signal?.aborted) throw new Error('Aborted');
-
-          surahsByNumber[s.number] = {
-            number: s.number,
-            name: s.name,
-            englishName: s.englishName,
-            englishNameTranslation: s.englishNameTranslation,
-            revelationType: s.revelationType,
-            numberOfAyahs: s.ayahs?.length || s.numberOfAyahs || 0
-          };
-
-          const surahPayload = {
-            code: 200,
-            status: 'OK',
-            data: s
-          };
-
-          await cache.put(
-            `${API_BASE}/surah/${s.number}/quran-uthmani`,
-            new Response(JSON.stringify(surahPayload), { headers: { 'Content-Type': 'application/json' } })
+            `${API_BASE}/quran/quran-uthmani`,
+            new Response(JSON.stringify(fullQuran), { headers: { 'Content-Type': 'application/json' } })
           );
 
-          if (Array.isArray(s.ayahs)) {
-            for (const a of s.ayahs) {
-              const p = a.page;
-              if (p) {
-                if (!pageMap[p]) pageMap[p] = [];
-                pageMap[p].push({
-                  ...a,
-                  surah: surahsByNumber[s.number]
-                });
+          const pageMap: Record<number, any[]> = {};
+          const surahsByNumber: Record<number, any> = {};
+
+          for (const s of fullQuran.data.surahs) {
+            if (signal?.aborted) throw new Error('Aborted');
+
+            surahsByNumber[s.number] = {
+              number: s.number,
+              name: s.name,
+              englishName: s.englishName,
+              englishNameTranslation: s.englishNameTranslation,
+              revelationType: s.revelationType,
+              numberOfAyahs: s.ayahs?.length || s.numberOfAyahs || 0
+            };
+
+            const surahPayload = { code: 200, status: 'OK', data: s };
+            await cache.put(
+              `${API_BASE}/surah/${s.number}/quran-uthmani`,
+              new Response(JSON.stringify(surahPayload), { headers: { 'Content-Type': 'application/json' } })
+            );
+
+            if (Array.isArray(s.ayahs)) {
+              for (const a of s.ayahs) {
+                const p = a.page;
+                if (p) {
+                  if (!pageMap[p]) pageMap[p] = [];
+                  pageMap[p].push({ ...a, surah: surahsByNumber[s.number] });
+                }
               }
             }
+            completed++;
           }
+          notify();
 
-          completed++;
-        }
-        notify();
+          for (let p = 1; p <= 604; p++) {
+            if (signal?.aborted) throw new Error('Aborted');
 
-        // Process and cache all 604 Pages
-        for (let p = 1; p <= 604; p++) {
-          if (signal?.aborted) throw new Error('Aborted');
-
-          const pageAyahs = pageMap[p] || [];
-          const pageSurahsObj: Record<string, any> = {};
-          for (const a of pageAyahs) {
-            if (a.surah) {
-              pageSurahsObj[a.surah.number] = a.surah;
+            const pageAyahs = pageMap[p] || [];
+            const pageSurahsObj: Record<string, any> = {};
+            for (const a of pageAyahs) {
+              if (a.surah) pageSurahsObj[a.surah.number] = a.surah;
             }
+
+            const pageData = {
+              number: p,
+              ayahs: pageAyahs,
+              surahs: pageSurahsObj,
+              edition: fullQuran.data.edition || { identifier: 'quran-uthmani', language: 'ar', name: 'القرآن الكريم بالرسم العثماني' }
+            };
+
+            this.pageCache[p] = pageData;
+            await cache.put(
+              `${API_BASE}/page/${p}/quran-uthmani`,
+              new Response(JSON.stringify({ code: 200, status: 'OK', data: pageData }), { headers: { 'Content-Type': 'application/json' } })
+            );
+
+            completed++;
+            if (p % 50 === 0) notify();
           }
-
-          const pageData = {
-            number: p,
-            ayahs: pageAyahs,
-            surahs: pageSurahsObj,
-            edition: fullQuran.data.edition || { identifier: 'quran-uthmani', language: 'ar', name: 'القرآن الكريم بالرسم العثماني' }
-          };
-
-          this.pageCache[p] = pageData;
-
-          const pagePayload = {
-            code: 200,
-            status: 'OK',
-            data: pageData
-          };
-
-          await cache.put(
-            `${API_BASE}/page/${p}/quran-uthmani`,
-            new Response(JSON.stringify(pagePayload), { headers: { 'Content-Type': 'application/json' } })
-          );
-
-          completed++;
-          if (p % 50 === 0) notify();
+          notify();
         }
-        notify();
       }
 
       // --- STEP 3: Complete Scholarly Tafsirs & Translation in Parallel Bulk Batches ---

@@ -2,44 +2,37 @@ import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QuranDataService } from '../services/QuranDataService';
 import { useQuranContext } from '../store/QuranContext';
-import { Book, Bookmark, ChevronLeft, Layers, Cloud, Check, ArrowUpRight, MoreHorizontal, CheckCircle } from 'lucide-react';
+import { Book, Bookmark, ChevronLeft, Layers, Cloud, Check, ArrowUpRight, MoreHorizontal, CheckCircle, StickyNote, Highlighter, Calendar } from 'lucide-react';
 import { SurahInfoModal } from './SurahInfoModal';
 import { JuzSurahsModal } from './JuzSurahsModal';
-import { getCleanSurahName } from './AyahMarker';
+import { getCleanSurahName, toArabicNumerals } from './AyahMarker';
 import { QuranSearchWidget } from '../search/components/QuranSearchWidget';
-import { SURAHS_STATIC_LIST, JUZS_META_STATIC } from '../data/surahsData';
+import { SURAHS_STATIC_LIST, JUZS_META_STATIC, SURAH_START_PAGES, JUZ_START_PAGES } from '../data/surahsData';
 import { AudioCacheService } from '../services/audioCacheService';
+import {
+  HighlightColor,
+  HIGHLIGHT_COLOR_OPTIONS,
+  AyahNoteEntry,
+  loadHighlightsMap,
+  loadNotesMap,
+  getWirdStatus,
+  WirdComputedStatus
+} from '../utils/khatmaWird';
 
 type TypeFilter = 'all' | 'meccan' | 'medinan';
-
-const SURAH_START_PAGES = [
-  1, 2, 50, 77, 106, 128, 151, 177, 187, 208,
-  221, 235, 249, 255, 262, 267, 282, 293, 305, 312,
-  322, 332, 342, 350, 359, 367, 377, 385, 396, 404,
-  411, 415, 418, 428, 434, 440, 446, 453, 458, 467,
-  477, 483, 489, 496, 499, 502, 507, 511, 515, 518,
-  520, 523, 526, 528, 531, 534, 537, 542, 545, 549,
-  551, 553, 554, 556, 558, 560, 562, 564, 566, 568,
-  570, 572, 574, 575, 577, 578, 580, 582, 583, 585,
-  586, 587, 587, 589, 590, 591, 591, 592, 593, 594,
-  595, 595, 596, 596, 597, 597, 598, 598, 599, 600,
-  600, 600, 601, 601, 601, 602, 602, 602, 603, 603,
-  603, 604, 604, 604
-];
-
-const JUZ_START_PAGES = [
-  1, 22, 42, 62, 82, 102, 121, 142, 162, 182,
-  201, 222, 242, 262, 282, 302, 322, 342, 362, 382,
-  402, 422, 442, 462, 482, 502, 522, 542, 562, 582
-];
+type SavedFilter = 'all' | 'bookmarks' | 'highlights' | 'notes';
 
 const QuranIndex = () => {
-  const { setCurrentView, setCurrentSurah, setCurrentAyah, setCurrentPage, setShowSettingsModal, setPlayingAyahNumber, openSurahSettings } = useQuranContext();
+  const { openReaderAt, openReaderAtPage, setShowSettingsModal, openSurahSettings } = useQuranContext();
   const [surahs, setSurahs] = useState<any[]>(SURAHS_STATIC_LIST);
   const [meta, setMeta] = useState<any>({ juzs: JUZS_META_STATIC });
   const [loading, setLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'surahs' | 'juzs' | 'bookmarks'>('surahs');
+  const [savedFilter, setSavedFilter] = useState<SavedFilter>('all');
   const [bookmarks, setBookmarks] = useState<{surah: number, ayah: number}[]>([]);
+  const [highlightsMap, setHighlightsMap] = useState<Record<string, HighlightColor>>(() => loadHighlightsMap());
+  const [notesMap, setNotesMap] = useState<Record<string, AyahNoteEntry>>(() => loadNotesMap());
+  const [wirdStatus, setWirdStatus] = useState<WirdComputedStatus>(() => getWirdStatus());
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [selectedSurahForInfo, setSelectedSurahForInfo] = useState<any | null>(null);
   const [selectedJuzForSurahs, setSelectedJuzForSurahs] = useState<number | null>(null);
@@ -94,13 +87,23 @@ const QuranIndex = () => {
     };
     fetchBackgroundData();
 
-    // Load bookmarks
-    try {
-      const savedBookmarks = JSON.parse(localStorage.getItem('quran_bookmarks') || '[]');
-      setBookmarks(Array.isArray(savedBookmarks) ? savedBookmarks : []);
-    } catch {
-      setBookmarks([]);
-    }
+    // Load bookmarks, highlights, notes, and wird
+    const syncSavedCollections = () => {
+      try {
+        const savedBookmarks = JSON.parse(localStorage.getItem('quran_bookmarks') || '[]');
+        setBookmarks(Array.isArray(savedBookmarks) ? savedBookmarks : []);
+      } catch {
+        setBookmarks([]);
+      }
+      setHighlightsMap(loadHighlightsMap());
+      setNotesMap(loadNotesMap());
+      setWirdStatus(getWirdStatus());
+    };
+    syncSavedCollections();
+
+    window.addEventListener('quran_highlights_updated', syncSavedCollections);
+    window.addEventListener('quran_notes_updated', syncSavedCollections);
+    window.addEventListener('quran_wird_updated', syncSavedCollections);
 
     // Load last read position for quick resume access
     try {
@@ -117,6 +120,12 @@ const QuranIndex = () => {
     } catch {
       setLastRead(null);
     }
+
+    return () => {
+      window.removeEventListener('quran_highlights_updated', syncSavedCollections);
+      window.removeEventListener('quran_notes_updated', syncSavedCollections);
+      window.removeEventListener('quran_wird_updated', syncSavedCollections);
+    };
   }, []);
 
   const handleOpenSyncSettings = () => {
@@ -126,20 +135,12 @@ const QuranIndex = () => {
 
   const handleResumeReading = () => {
     if (lastRead) {
-      setCurrentSurah(lastRead.surah);
-      setCurrentAyah(lastRead.ayah);
-      setCurrentPage(lastRead.page);
-      setPlayingAyahNumber(null);
-      setCurrentView('reader');
+      openReaderAt(lastRead.surah, lastRead.ayah, lastRead.page);
     }
   };
 
   const handleSurahClick = (surah: any) => {
-    setCurrentSurah(surah.number);
-    setCurrentAyah(1);
-    setPlayingAyahNumber(null);
-    setCurrentPage(SURAH_START_PAGES[surah.number - 1]);
-    setCurrentView('reader');
+    openReaderAt(surah.number, 1, SURAH_START_PAGES[surah.number - 1] || 1);
   };
 
   const handleJuzClick = (juz: any) => {
@@ -147,13 +148,11 @@ const QuranIndex = () => {
   };
 
   const handleJuzSelectStart = (juz: number) => {
+    const startPage = JUZ_START_PAGES[juz - 1] || 1;
     if (meta && meta.juzs) {
       const targetJuz = meta.juzs.references.find((j: any) => j.juz === juz);
       if (targetJuz) {
-        setCurrentSurah(targetJuz.surah);
-        setCurrentAyah(targetJuz.ayah);
-        setCurrentPage(JUZ_START_PAGES[juz - 1]);
-        setCurrentView('reader');
+        openReaderAt(targetJuz.surah, targetJuz.ayah, startPage);
         setSelectedJuzForSurahs(null);
       }
     } else {
@@ -162,36 +161,28 @@ const QuranIndex = () => {
         9, 11, 12, 15, 17, 18, 21, 23, 25, 27,
         29, 33, 36, 39, 41, 46, 51, 58, 67, 78
       ];
-      setCurrentSurah(defaultStartSurahs[juz - 1]);
-      setCurrentAyah(1);
-    setPlayingAyahNumber(null);
-      setCurrentPage(JUZ_START_PAGES[juz - 1]);
-      setCurrentView('reader');
+      openReaderAt(defaultStartSurahs[juz - 1] || 1, 1, startPage);
       setSelectedJuzForSurahs(null);
     }
   };
 
   const handleJuzSelectSurah = (surah: any) => {
-    setCurrentSurah(surah.number);
-    setCurrentAyah(1);
-    setPlayingAyahNumber(null);
-    setCurrentPage(SURAH_START_PAGES[surah.number - 1]);
-    setCurrentView('reader');
+    openReaderAt(surah.number, 1, SURAH_START_PAGES[surah.number - 1] || 1);
     setSelectedJuzForSurahs(null);
   };
 
   const handleBookmarkClick = async (surahNum: number, ayahNum: number) => {
-    setCurrentSurah(surahNum);
-    setCurrentAyah(ayahNum);
-    setCurrentView('reader');
-    
-    const surah = await QuranDataService.getSurah(surahNum);
-    if (surah && surah.ayahs) {
-      const ayahObj = surah.ayahs.find((a: any) => a.numberInSurah === ayahNum);
-      if (ayahObj && ayahObj.page) {
-        setCurrentPage(ayahObj.page);
+    let targetPage = SURAH_START_PAGES[surahNum - 1] || 1;
+    try {
+      const surah = await QuranDataService.getSurah(surahNum);
+      if (surah && surah.ayahs) {
+        const ayahObj = surah.ayahs.find((a: any) => a.numberInSurah === ayahNum);
+        if (ayahObj && ayahObj.page) {
+          targetPage = ayahObj.page;
+        }
       }
-    }
+    } catch {}
+    openReaderAt(surahNum, ayahNum, targetPage);
   };
 
   // Process category filtering (Meccan / Medinan)
@@ -226,14 +217,17 @@ const QuranIndex = () => {
             animate={{ height: 'auto', opacity: 1, y: 0 }}
             exit={{ height: 0, opacity: 0, y: -15, overflow: 'hidden' }}
             transition={{ duration: 0.25, ease: 'easeOut' }}
-            className="mb-3.5 shrink-0 origin-top"
+            className="relative z-40 mb-3.5 shrink-0 origin-top"
           >
-            <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-950 via-teal-950 to-emerald-900 text-white p-3.5 sm:p-5 shadow-xl border border-amber-500/30">
-              {/* Subtle Ornamental Geometric Islamic Pattern */}
-              <div className="absolute inset-0 opacity-10 bg-[radial-gradient(#f59e0b_1px,transparent_1px)] [background-size:14px_14px] pointer-events-none"></div>
+            <div className="relative rounded-3xl bg-gradient-to-br from-emerald-950 via-teal-950 to-emerald-900 text-white p-3.5 sm:p-5 shadow-xl border border-amber-500/30">
+              {/* Clipped decorative backdrop */}
+              <div className="absolute inset-0 overflow-hidden rounded-3xl pointer-events-none">
+                {/* Subtle Ornamental Geometric Islamic Pattern */}
+                <div className="absolute inset-0 opacity-10 bg-[radial-gradient(#f59e0b_1px,transparent_1px)] [background-size:14px_14px]"></div>
 
-              {/* Ambient Warm Golden Glow */}
-              <div className="absolute -top-12 -right-12 w-52 h-52 bg-amber-500/15 rounded-full blur-2xl pointer-events-none"></div>
+                {/* Ambient Warm Golden Glow */}
+                <div className="absolute -top-12 -right-12 w-52 h-52 bg-amber-500/15 rounded-full blur-2xl"></div>
+              </div>
 
               <div className="relative z-10 space-y-3.5 sm:space-y-4">
                 {/* Header Row: Title & Emblem on Right | Offline Sync on Left */}
@@ -287,40 +281,68 @@ const QuranIndex = () => {
                   <QuranSearchWidget />
                 </div>
 
-                {/* Seamless Resume Reading Banner (الوصول السريع لآخر قراءة) */}
-                {lastRead && (
+                {/* Quick Resume & Daily Wird Strip */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                  {lastRead && (
+                    <div
+                      onClick={handleResumeReading}
+                      className="group relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-500/25 via-emerald-900/60 to-amber-500/25 border border-amber-400/40 p-2.5 sm:p-3 flex items-center justify-between gap-2.5 shadow-md cursor-pointer hover:bg-amber-500/30 active:scale-99 transition-all"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="p-2 bg-amber-400 text-emerald-950 rounded-xl shrink-0 font-black shadow-xs group-hover:scale-105 transition-transform">
+                          <Book size={17} />
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-[11px] font-black text-amber-300 flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+                            <span>آخر قراءة لك</span>
+                          </span>
+                          <p className="text-xs sm:text-sm text-white font-bold mt-0.5 truncate">
+                            <span className="font-quran text-amber-200 text-base">سورة {getSurahName(lastRead.surah)}</span>
+                            <span className="mx-1.5 text-amber-400/60">•</span>
+                            <span>آية {lastRead.ayah}</span>
+                            <span className="mx-1.5 text-amber-400/60">•</span>
+                            <span>ص {lastRead.page}</span>
+                          </p>
+                        </div>
+                      </div>
+
+                      <button className="shrink-0 flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-emerald-950 text-xs font-black transition-all shadow-xs cursor-pointer">
+                        <span>متابعة</span>
+                        <ChevronLeft size={14} className="rtl:rotate-180" />
+                      </button>
+                    </div>
+                  )}
+
                   <div
-                    onClick={handleResumeReading}
-                    className="group relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-500/25 via-emerald-900/60 to-amber-500/25 border border-amber-400/40 p-2.5 sm:p-3.5 flex items-center justify-between gap-3 shadow-md cursor-pointer hover:bg-amber-500/30 active:scale-99 transition-all"
+                    onClick={() => openReaderAtPage(wirdStatus.nextUnreadWirdPage)}
+                    className={`rounded-2xl bg-white/10 border border-emerald-400/35 p-2.5 sm:p-3 flex items-center justify-between gap-2.5 shadow-md cursor-pointer hover:bg-white/15 transition-all ${!lastRead ? 'lg:col-span-2' : ''}`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="p-2 sm:p-2.5 bg-amber-400 text-emerald-950 rounded-xl shrink-0 font-black shadow-xs group-hover:scale-105 transition-transform">
-                        <Book size={18} />
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className={`p-2 rounded-xl shrink-0 ${wirdStatus.isTodayCompleted ? 'bg-emerald-400 text-emerald-950' : 'bg-emerald-700/80 text-emerald-100'}`}>
+                        <Calendar size={17} />
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-black text-amber-300 flex items-center gap-1.5">
-                            <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
-                            <span>آخر قراءة لك (الوصول السريع)</span>
+                          <span className="text-[11px] font-black text-emerald-200">
+                            ورد اليوم ({toArabicNumerals(wirdStatus.readCountToday)} / {toArabicNumerals(wirdStatus.plan.pagesPerDay)} صفحة)
                           </span>
-                          <span className="text-[11px] text-amber-200/70 hidden sm:inline font-normal">• اضغط للمتابعة الفورية</span>
+                          {wirdStatus.isTodayCompleted && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-400/25 text-emerald-200 text-[10px] font-bold">مكتمل ✓</span>
+                          )}
                         </div>
-                        <p className="text-xs sm:text-sm text-white font-bold mt-0.5 flex flex-wrap items-center gap-2">
-                          <span className="font-quran text-amber-200 text-base sm:text-lg">سورة {getSurahName(lastRead.surah)}</span>
-                          <span className="text-amber-400/60 font-normal">|</span>
-                          <span>الآية {lastRead.ayah}</span>
-                          <span className="text-amber-400/60 font-normal">|</span>
-                          <span>الصفحة {lastRead.page}</span>
+                        <p className="text-xs text-white/90 font-bold mt-0.5 truncate">
+                          ص {toArabicNumerals(wirdStatus.wirdStartPage)} ← ص {toArabicNumerals(wirdStatus.wirdEndPage)}
                         </p>
                       </div>
                     </div>
 
-                    <button className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-emerald-950 text-xs font-black transition-all shadow-xs cursor-pointer active:scale-95">
-                      <span>متابعة القراءة</span>
-                      <ChevronLeft size={15} className="rtl:rotate-180" />
+                    <button className="shrink-0 flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-emerald-950 text-xs font-black transition-all shadow-xs cursor-pointer">
+                      <span>{wirdStatus.isTodayCompleted ? 'عرض الورد' : 'متابعة ورد اليوم'}</span>
+                      <ChevronLeft size={14} className="rtl:rotate-180" />
                     </button>
                   </div>
-                )}
+                </div>
               </div>
             </div>
           </motion.div>
@@ -365,10 +387,10 @@ const QuranIndex = () => {
               }`}
             >
               <Bookmark size={14} className={activeTab === 'bookmarks' ? 'text-amber-400 fill-amber-400' : 'text-gray-400'} />
-              <span>المحفوظات</span>
-              {bookmarks.length > 0 && (
+              <span>المحفوظات والملاحظات</span>
+              {(bookmarks.length + Object.keys(highlightsMap).length + Object.keys(notesMap).length) > 0 && (
                 <span className="bg-amber-500 text-white text-[9px] px-1.5 py-0.2 rounded-full font-bold">
-                  {bookmarks.length}
+                  {bookmarks.length + Object.keys(highlightsMap).length + Object.keys(notesMap).length}
                 </span>
               )}
             </button>
@@ -538,42 +560,166 @@ const QuranIndex = () => {
             })}
           </div>
         ) : (
-          <div>
-            {bookmarks.length === 0 ? (
-              <div className="text-center text-gray-500 py-20 bg-white dark:bg-gray-900 rounded-3xl border border-dashed border-gray-300 dark:border-gray-800 p-8">
-                <Bookmark className="w-14 h-14 mx-auto text-amber-400/60 mb-4" />
-                <h3 className="font-extrabold text-lg text-gray-800 dark:text-gray-200">لا توجد آيات محفوظة بعد</h3>
-                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-sm mx-auto">
-                  أثناء قراءة القرآن الكريم، يمكنك النقر على زر الفاصلة أو حفظ أي آية للرجوع إليها فوراً من هنا.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4">
-                {bookmarks.map((b, i) => (
-                <div
-                  key={`bm-${b.surah}-${b.ayah}-${i}`}
-                  onClick={() => handleBookmarkClick(b.surah, b.ayah)}
-                  className="bg-white dark:bg-gray-900 border border-emerald-900/10 dark:border-gray-800 rounded-2xl p-4 flex justify-between items-center cursor-pointer hover:shadow-md transition-all group"
-                >
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-11 h-11 rounded-2xl bg-amber-500/10 text-amber-600 flex items-center justify-center shrink-0">
-                      <Bookmark size={22} className="fill-current" />
-                    </div>
-                    <div>
-                      <h4 className="font-quran font-bold text-lg text-gray-900 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors leading-none">
-                        {getSurahName(b.surah)}
-                      </h4>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                        الآية الكريمة رقم <strong className="text-amber-600 dark:text-amber-400">{b.ayah}</strong>
-                      </p>
+          (() => {
+            const highlightEntries = Object.entries(highlightsMap).map(([key, color]) => {
+              const [sStr, aStr] = key.split('_');
+              return { key, surah: parseInt(sStr, 10), ayah: parseInt(aStr, 10), color };
+            }).filter((item) => Number.isFinite(item.surah) && Number.isFinite(item.ayah));
+
+            const noteEntries = Object.entries(notesMap).map(([key, entry]) => {
+              const [sStr, aStr] = key.split('_');
+              return { key, surah: parseInt(sStr, 10), ayah: parseInt(aStr, 10), ...entry };
+            }).filter((item) => Number.isFinite(item.surah) && Number.isFinite(item.ayah));
+
+            const totalSaved = bookmarks.length + highlightEntries.length + noteEntries.length;
+
+            if (totalSaved === 0) {
+              return (
+                <div className="text-center text-gray-500 py-20 bg-white dark:bg-gray-900 rounded-3xl border border-dashed border-gray-300 dark:border-gray-800 p-8">
+                  <Bookmark className="w-14 h-14 mx-auto text-amber-400/60 mb-4" />
+                  <h3 className="font-extrabold text-lg text-gray-800 dark:text-gray-200">لا توجد محفوظات أو ملاحظات بعد</h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-sm mx-auto">
+                    أثناء القراءة، يمكنك حفظ الفواصل، تلوين الآيات بأربعة ألوان، أو كتابة ملاحظاتك التدبرية للرجوع إليها فوراً من هنا.
+                  </p>
+                </div>
+              );
+            }
+
+            return (
+              <div className="space-y-5">
+                {/* Filter Chips */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {[
+                    { id: 'all' as SavedFilter, label: `الكل (${totalSaved})` },
+                    { id: 'bookmarks' as SavedFilter, label: `الفواصل (${bookmarks.length})` },
+                    { id: 'highlights' as SavedFilter, label: `التلوين (${highlightEntries.length})` },
+                    { id: 'notes' as SavedFilter, label: `الملاحظات (${noteEntries.length})` }
+                  ].map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setSavedFilter(f.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                        savedFilter === f.id
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-800 hover:border-emerald-400'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Bookmarks Section */}
+                {(savedFilter === 'all' || savedFilter === 'bookmarks') && bookmarks.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h4 className="text-xs font-black text-gray-600 dark:text-gray-300 flex items-center gap-1.5">
+                      <Bookmark size={14} className="text-amber-500" />
+                      <span>الفواصل المرجعية ({bookmarks.length})</span>
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                      {bookmarks.map((b, i) => (
+                        <div
+                          key={`bm-${b.surah}-${b.ayah}-${i}`}
+                          onClick={() => handleBookmarkClick(b.surah, b.ayah)}
+                          className="bg-white dark:bg-gray-900 border border-emerald-900/10 dark:border-gray-800 rounded-2xl p-4 flex justify-between items-center cursor-pointer hover:shadow-md transition-all group"
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center shrink-0">
+                              <Bookmark size={20} className="fill-current" />
+                            </div>
+                            <div>
+                              <h4 className="font-quran font-bold text-lg text-gray-900 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors leading-none">
+                                {getSurahName(b.surah)}
+                              </h4>
+                              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                                الآية رقم <strong className="text-amber-600 dark:text-amber-400">{b.ayah}</strong>
+                              </p>
+                            </div>
+                          </div>
+                          <ChevronLeft className="text-gray-400 group-hover:text-emerald-600 transition-colors" />
+                        </div>
+                      ))}
                     </div>
                   </div>
-                  <ChevronLeft className="text-gray-400 group-hover:text-emerald-600 transition-colors" />
-                </div>
-                ))}
+                )}
+
+                {/* Colored Highlights Section */}
+                {(savedFilter === 'all' || savedFilter === 'highlights') && highlightEntries.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h4 className="text-xs font-black text-gray-600 dark:text-gray-300 flex items-center gap-1.5">
+                      <Highlighter size={14} className="text-emerald-600" />
+                      <span>الآيات الملونة ({highlightEntries.length})</span>
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+                      {highlightEntries.map((h) => {
+                        const opt = HIGHLIGHT_COLOR_OPTIONS.find((o) => o.id === h.color) || HIGHLIGHT_COLOR_OPTIONS[0];
+                        return (
+                          <div
+                            key={`hl-${h.key}`}
+                            onClick={() => handleBookmarkClick(h.surah, h.ayah)}
+                            className="bg-white dark:bg-gray-900 border border-emerald-900/10 dark:border-gray-800 rounded-2xl p-4 flex justify-between items-center cursor-pointer hover:shadow-md transition-all group"
+                          >
+                            <div className="flex items-center gap-3">
+                              <span className={`w-4 h-4 rounded-full ${opt.dotClass} ring-4 ring-black/5 shrink-0`} />
+                              <div>
+                                <div className="flex items-center gap-2">
+                                  <h4 className="font-quran font-bold text-lg text-gray-900 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors leading-none">
+                                    {getSurahName(h.surah)}
+                                  </h4>
+                                  <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold ${opt.badgeClass}`}>
+                                    {opt.label}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                                  الآية رقم <strong>{h.ayah}</strong>
+                                </p>
+                              </div>
+                            </div>
+                            <ChevronLeft className="text-gray-400 group-hover:text-emerald-600 transition-colors" />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Personal Notes Section */}
+                {(savedFilter === 'all' || savedFilter === 'notes') && noteEntries.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h4 className="text-xs font-black text-gray-600 dark:text-gray-300 flex items-center gap-1.5">
+                      <StickyNote size={14} className="text-sky-600" />
+                      <span>ملاحظات التدبر ({noteEntries.length})</span>
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {noteEntries.map((n) => (
+                        <div
+                          key={`nt-${n.key}`}
+                          onClick={() => handleBookmarkClick(n.surah, n.ayah)}
+                          className="bg-white dark:bg-gray-900 border border-sky-500/20 dark:border-gray-800 rounded-2xl p-4 cursor-pointer hover:shadow-md transition-all group space-y-2"
+                        >
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <span className="p-1.5 rounded-lg bg-sky-500/10 text-sky-600">
+                                <StickyNote size={14} />
+                              </span>
+                              <h4 className="font-quran font-bold text-base text-gray-900 dark:text-white group-hover:text-sky-600 transition-colors">
+                                {getSurahName(n.surah)} • الآية {n.ayah}
+                              </h4>
+                            </div>
+                            <ChevronLeft size={16} className="text-gray-400 group-hover:text-sky-600" />
+                          </div>
+                          <p className="text-xs text-gray-700 dark:text-gray-300 leading-relaxed line-clamp-3 bg-sky-50/70 dark:bg-sky-950/20 p-2.5 rounded-xl border border-sky-100 dark:border-sky-900/40">
+                            {n.text}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            );
+          })()
         )}
       </div>
 
@@ -583,11 +729,7 @@ const QuranIndex = () => {
         onClose={() => setSelectedSurahForInfo(null)}
         surah={selectedSurahForInfo}
         onOpenReader={(surahNum) => {
-          setCurrentSurah(surahNum);
-          setCurrentAyah(1);
-    setPlayingAyahNumber(null);
-          setCurrentPage(SURAH_START_PAGES[surahNum - 1]);
-          setCurrentView('reader');
+          openReaderAt(surahNum, 1, SURAH_START_PAGES[surahNum - 1] || 1);
         }}
       />
 

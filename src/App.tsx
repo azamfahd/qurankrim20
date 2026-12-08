@@ -420,9 +420,9 @@ const App: React.FC = () => {
           ...JSON.parse(savedDhikr),
         };
       }
-      const savedQuranReciter = localStorage.getItem("quran_reciter");
-      if (savedQuranReciter) {
-        base.reciter = savedQuranReciter;
+      const savedSettingsReciter = localStorage.getItem("anis_settings_reciter");
+      if (!base.reciter) {
+        base.reciter = savedSettingsReciter || DEFAULT_SETTINGS.reciter;
       }
       return base;
     } catch (e) {
@@ -430,19 +430,32 @@ const App: React.FC = () => {
     }
   });
 
-  // Listen for global reciter change events from Quran Platform or Settings
+  // Listen strictly for main App Settings reciter changes (completely independent from Mushaf's quran_reciter)
   useEffect(() => {
-    const handleReciterChange = (e: any) => {
-      const incoming = e?.detail || localStorage.getItem("quran_reciter");
+    const handleSettingsReciterChange = (e: Event) => {
+      const customEvent = e as CustomEvent<string>;
+      const incoming = customEvent?.detail;
       if (incoming && incoming !== settings.reciter) {
         setSettings((prev) => ({ ...prev, reciter: incoming }));
       }
     };
-    window.addEventListener("quran_reciter_changed", handleReciterChange);
-    window.addEventListener("storage", handleReciterChange);
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === "anis_settings_reciter" && e.newValue && e.newValue !== settings.reciter) {
+        setSettings((prev) => ({ ...prev, reciter: e.newValue! }));
+      } else if (e.key === "anis_settings" && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (parsed?.reciter && parsed.reciter !== settings.reciter) {
+            setSettings((prev) => ({ ...prev, reciter: parsed.reciter }));
+          }
+        } catch {}
+      }
+    };
+    window.addEventListener("anis_settings_reciter_changed", handleSettingsReciterChange);
+    window.addEventListener("storage", handleStorageChange);
     return () => {
-      window.removeEventListener("quran_reciter_changed", handleReciterChange);
-      window.removeEventListener("storage", handleReciterChange);
+      window.removeEventListener("anis_settings_reciter_changed", handleSettingsReciterChange);
+      window.removeEventListener("storage", handleStorageChange);
     };
   }, [settings.reciter]);
 
@@ -842,7 +855,14 @@ const App: React.FC = () => {
     if (isProphetsOpen) { setIsProphetsOpen(false); return true; }
     if (isAdhkarOpen) { setIsAdhkarOpen(false); return true; }
     if (isTasbihOpen) { setIsTasbihOpen(false); return true; }
-    if (isQuranPlatformOpen) { setIsQuranPlatformOpen(false); return true; }
+    if (isQuranPlatformOpen) {
+      const quranBack = (window as any).__anisQuranBackHandler;
+      if (typeof quranBack === "function" && quranBack()) {
+        return true;
+      }
+      setIsQuranPlatformOpen(false);
+      return true;
+    }
     if (isSidebarOpen) { setIsSidebarOpen(false); return true; }
 
     return false;
@@ -855,6 +875,10 @@ const App: React.FC = () => {
         .then(({ NativeNotificationService }) => NativeNotificationService.initNativeListeners())
         .catch(() => {});
     }
+
+    import("./quran-platform/services/QuranDataService")
+      .then(({ QuranDataService }) => QuranDataService.warmUpBundledQuran())
+      .catch(() => {});
 
     const handleShowToastEvent = (e: any) => {
       const detail = e?.detail;
@@ -1232,7 +1256,10 @@ const App: React.FC = () => {
     try {
       localStorage.setItem("anis_settings", JSON.stringify(settings));
       if (settings.reciter) {
-        localStorage.setItem("quran_reciter", settings.reciter);
+        localStorage.setItem("anis_settings_reciter", settings.reciter);
+        window.dispatchEvent(
+          new CustomEvent("anis_settings_reciter_changed", { detail: settings.reciter })
+        );
       }
       if (settings.adhanSettings) {
         localStorage.setItem(
@@ -1656,7 +1683,10 @@ const App: React.FC = () => {
   const openInstallModal = useCallback(() => setIsInstallModalOpen(true), []);
   const openOwnerAdminModal = useCallback(() => setIsOwnerModalOpen(true), []);
   const openAdhanSettingsModal = useCallback(() => setIsAdhanSettingsOpen(true), []);
-  const openQuranIndex = useCallback(() => openQuran(undefined, undefined, "index"), [openQuran]);
+  const openQuranIndex = useCallback(() => {
+    const hasSavedPage = Boolean(localStorage.getItem("quran_last_page"));
+    openQuran(undefined, undefined, hasSavedPage ? "reader" : "index");
+  }, [openQuran]);
 
   return (
     <div className="app-wrapper royal-gradient w-full max-w-[480px] mx-auto shadow-2xl relative selection:bg-[var(--color-gold)] selection:text-white">
@@ -2162,7 +2192,7 @@ const App: React.FC = () => {
                 <div className="quick-actions-grid">
                   <div
                     className="action-card group cursor-pointer relative overflow-hidden transition-all duration-300 transform hover:-translate-y-1 active:translate-y-0.5"
-                    onClick={() => openQuran(undefined, undefined, "index")}
+                    onClick={openQuranIndex}
                     style={{
                       gridColumn: "1 / -1",
                       background:
@@ -2442,6 +2472,7 @@ const App: React.FC = () => {
               isOpen={isMiraclesOpen}
               onClose={() => setIsMiraclesOpen(false)}
               isOnline={isOnline}
+              reciter={settings.reciter}
               onShowToast={showToast}
             />
           )}

@@ -92,8 +92,9 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
 
-  // 0. Bypass Service Worker cache & navigation fallback completely for APK binaries and live version checks
+  // 0. Bypass Service Worker cache & navigation fallback completely for APK binaries, live version checks, and Range byte-resume requests
   if (
+    event.request.headers.has('range') ||
     url.pathname === '/app-release.apk' ||
     url.pathname === '/api/download-apk' ||
     url.pathname.endsWith('.apk') ||
@@ -663,3 +664,127 @@ self.addEventListener('notificationclick', (event) => {
     })()
   );
 });
+
+// معالجة التحميل بالخلفية لسور المصحف الشريف عبر Background Fetch API (عند دعم المتصفح)
+function parseQuranBgFetchId(id) {
+  if (!id || typeof id !== 'string' || !id.startsWith('qbg__')) return null;
+  const rest = id.slice(5);
+  const splitIdx = rest.lastIndexOf('__');
+  if (splitIdx <= 0) return null;
+  const reciterId = rest.slice(0, splitIdx);
+  const surahNumber = parseInt(rest.slice(splitIdx + 2), 10);
+  if (!reciterId || !surahNumber || Number.isNaN(surahNumber)) return null;
+  return { reciterId, surahNumber };
+}
+
+function openFullSurahDbFromSw() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('QuranFullSurahAudioDB', 2);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('full_surahs')) {
+        db.createObjectStore('full_surahs', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('partial_meta')) {
+        db.createObjectStore('partial_meta', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('partial_chunks')) {
+        const chunksStore = db.createObjectStore('partial_chunks', { keyPath: 'chunkId' });
+        chunksStore.createIndex('byParent', 'parentId', { unique: false });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+self.addEventListener('backgroundfetchsuccess', (event) => {
+  const parsed = parseQuranBgFetchId(event.registration.id);
+  event.waitUntil(
+    (async () => {
+      try {
+        const records = await event.registration.matchAll();
+        if (!records || records.length === 0) return;
+        const response = await records[0].responseReady;
+        if (!response || !response.ok) return;
+        const blob = await response.blob();
+        if (!blob || blob.size < 4096) return;
+
+        if (parsed) {
+          const db = await openFullSurahDbFromSw();
+          const key = `${parsed.reciterId}_${parsed.surahNumber}`;
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(['full_surahs', 'partial_meta'], 'readwrite');
+            tx.objectStore('full_surahs').put({
+              id: key,
+              surahNumber: parsed.surahNumber,
+              reciterId: parsed.reciterId,
+              blob,
+              sizeBytes: blob.size,
+              sourceUrl: response.url || '',
+              downloadedAt: Date.now()
+            });
+            tx.objectStore('partial_meta').delete(key);
+            tx.oncomplete = resolve;
+            tx.onerror = () => reject(tx.error);
+          });
+          db.close();
+
+          const clientsList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+          clientsList.forEach((client) => {
+            client.postMessage({
+              type: 'QURAN_BG_FETCH_COMPLETE',
+              reciterId: parsed.reciterId,
+              surahNumber: parsed.surahNumber,
+              sizeBytes: blob.size
+            });
+          });
+        }
+
+        if (event.updateUI) {
+          await event.updateUI({ title: 'اكتمل تحميل السورة للاستماع بدون إنترنت' });
+        }
+      } catch (err) {
+        console.warn('SW backgroundfetchsuccess error:', err);
+      }
+    })()
+  );
+});
+
+self.addEventListener('backgroundfetchfail', (event) => {
+  const parsed = parseQuranBgFetchId(event.registration.id);
+  event.waitUntil(
+    (async () => {
+      if (event.updateUI) {
+        await event.updateUI({ title: 'توقف التحميل مؤقتاً — يمكنك المواصلة لاحقاً' }).catch(() => {});
+      }
+      if (parsed) {
+        const clientsList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        clientsList.forEach((client) => {
+          client.postMessage({
+            type: 'QURAN_BG_FETCH_FAILED',
+            reciterId: parsed.reciterId,
+            surahNumber: parsed.surahNumber
+          });
+        });
+      }
+    })()
+  );
+});
+
+self.addEventListener('backgroundfetchclick', (event) => {
+  event.waitUntil(
+    (async () => {
+      const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of clientList) {
+        if (client.url && 'focus' in client) {
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow('/');
+      }
+    })()
+  );
+});
+

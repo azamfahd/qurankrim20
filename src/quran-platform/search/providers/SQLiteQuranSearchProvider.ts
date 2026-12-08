@@ -19,6 +19,12 @@ import {
 import { ArabicNormalizer } from '../utils/ArabicNormalizer';
 import { QuranDataService } from '../../services/QuranDataService';
 import { getCleanSurahName } from '../../components/AyahMarker';
+import {
+  SURAH_START_PAGES,
+  JUZ_START_PAGES,
+  HIZB_START_PAGES,
+  RUB_START_PAGES
+} from '../../data/surahsData';
 
 export class SQLiteQuranSearchProvider implements IQuranSearchProvider {
   private isInitialized = false;
@@ -39,21 +45,6 @@ export class SQLiteQuranSearchProvider implements IQuranSearchProvider {
       // Load surahs list for fallback SQLite state
       const surahsData = await QuranDataService.getSurahsList();
       if (surahsData && surahsData.length > 0) {
-        const SURAH_START_PAGES = [
-          1, 2, 50, 77, 106, 128, 151, 177, 187, 208,
-          221, 235, 249, 255, 262, 267, 282, 293, 305, 312,
-          322, 332, 342, 350, 359, 367, 377, 385, 396, 404,
-          411, 415, 418, 428, 434, 440, 446, 453, 458, 467,
-          477, 483, 489, 496, 499, 502, 507, 511, 515, 518,
-          520, 523, 526, 528, 531, 534, 537, 542, 545, 549,
-          551, 553, 554, 556, 558, 560, 562, 564, 566, 568,
-          570, 572, 574, 575, 577, 578, 580, 582, 583, 585,
-          586, 587, 587, 589, 590, 591, 591, 592, 593, 594,
-          595, 595, 596, 596, 597, 597, 598, 598, 599, 600,
-          600, 600, 601, 601, 601, 602, 602, 602, 603, 603,
-          603, 604, 604, 604
-        ];
-
         this.memorySurahCache = surahsData.map((s: any) => ({
           number: s.number,
           name: s.name,
@@ -111,26 +102,22 @@ export class SQLiteQuranSearchProvider implements IQuranSearchProvider {
 
     // Check if memory cache exists
     if (this.memoryAyahCache.length === 0) {
-      // Lazy-populate cached ayahs
-      const surahsData = await QuranDataService.getSurahsList();
-      if (surahsData) {
-        for (const s of surahsData) {
-          const surahObj = await QuranDataService.getSurah(s.number);
-          if (surahObj && surahObj.ayahs) {
-            for (const a of surahObj.ayahs) {
-              this.memoryAyahCache.push({
-                surahNumber: s.number,
-                surahName: s.name,
-                ayahNumberInSurah: a.numberInSurah,
-                ayahNumberInQuran: a.number,
-                text: a.text,
-                cleanText: ArabicNormalizer.smartNormalize(a.text),
-                page: a.page || 1,
-                juz: a.juz || 1,
-                hizb: a.hizbQuarter ? Math.ceil(a.hizbQuarter / 4) : 1,
-                rub: a.hizbQuarter || 1
-              });
-            }
+      const allSurahs = await QuranDataService.getAllSurahsWithAyahs();
+      for (const surahObj of allSurahs) {
+        if (surahObj && surahObj.ayahs) {
+          for (const a of surahObj.ayahs) {
+            this.memoryAyahCache.push({
+              surahNumber: surahObj.number,
+              surahName: surahObj.name,
+              ayahNumberInSurah: a.numberInSurah,
+              ayahNumberInQuran: a.number,
+              text: a.text,
+              cleanText: ArabicNormalizer.smartNormalize(a.text),
+              page: a.page || 1,
+              juz: a.juz || 1,
+              hizb: a.hizbQuarter ? Math.ceil(a.hizbQuarter / 4) : 1,
+              rub: a.hizbQuarter || 1
+            });
           }
         }
       }
@@ -147,21 +134,6 @@ export class SQLiteQuranSearchProvider implements IQuranSearchProvider {
   async searchPages(pageNumber: number): Promise<PageSearchResult[]> {
     if (pageNumber < 1 || pageNumber > 604) return [];
 
-    const SURAH_START_PAGES = [
-      1, 2, 50, 77, 106, 128, 151, 177, 187, 208,
-      221, 235, 249, 255, 262, 267, 282, 293, 305, 312,
-      322, 332, 342, 350, 359, 367, 377, 385, 396, 404,
-      411, 415, 418, 428, 434, 440, 446, 453, 458, 467,
-      477, 483, 489, 496, 499, 502, 507, 511, 515, 518,
-      520, 523, 526, 528, 531, 534, 537, 542, 545, 549,
-      551, 553, 554, 556, 558, 560, 562, 564, 566, 568,
-      570, 572, 574, 575, 577, 578, 580, 582, 583, 585,
-      586, 587, 587, 589, 590, 591, 591, 592, 593, 594,
-      595, 595, 596, 596, 597, 597, 598, 598, 599, 600,
-      600, 600, 601, 601, 601, 602, 602, 602, 603, 603,
-      603, 604, 604, 604
-    ];
-
     const surahIdx = SURAH_START_PAGES.findIndex((sp, idx) => {
       const nextSp = SURAH_START_PAGES[idx + 1] || 605;
       return pageNumber >= sp && pageNumber < nextSp;
@@ -170,12 +142,20 @@ export class SQLiteQuranSearchProvider implements IQuranSearchProvider {
     const surahNum = surahIdx !== -1 ? surahIdx + 1 : 1;
     const surahObj = this.memorySurahCache.find((s) => s.number === surahNum);
 
+    let juzNumber = 1;
+    for (let k = JUZ_START_PAGES.length - 1; k >= 0; k--) {
+      if (pageNumber >= JUZ_START_PAGES[k]) {
+        juzNumber = k + 1;
+        break;
+      }
+    }
+
     return [
       {
         pageNumber,
         startSurahName: surahObj ? surahObj.name : `سورة ${surahNum}`,
         startAyahNumber: 1,
-        juzNumber: Math.min(30, Math.ceil(pageNumber / 20.2))
+        juzNumber
       }
     ];
   }
@@ -183,7 +163,7 @@ export class SQLiteQuranSearchProvider implements IQuranSearchProvider {
   async searchJuz(juzNumber: number): Promise<JuzSearchResult[]> {
     if (juzNumber < 1 || juzNumber > 30) return [];
 
-    const startPage = Math.min(604, Math.max(1, Math.round((juzNumber - 1) * 20.1 + 1)));
+    const startPage = JUZ_START_PAGES[juzNumber - 1] || 1;
     const pages = await this.searchPages(startPage);
 
     return [
@@ -199,7 +179,7 @@ export class SQLiteQuranSearchProvider implements IQuranSearchProvider {
   async searchHizb(hizbNumber: number): Promise<HizbSearchResult[]> {
     if (hizbNumber < 1 || hizbNumber > 60) return [];
 
-    const startPage = Math.min(604, Math.max(1, Math.round((hizbNumber - 1) * 10.05 + 1)));
+    const startPage = HIZB_START_PAGES[hizbNumber - 1] || 1;
     const pages = await this.searchPages(startPage);
 
     return [
@@ -215,7 +195,7 @@ export class SQLiteQuranSearchProvider implements IQuranSearchProvider {
   async searchRub(rubNumber: number): Promise<RubSearchResult[]> {
     if (rubNumber < 1 || rubNumber > 240) return [];
 
-    const startPage = Math.min(604, Math.max(1, Math.round((rubNumber - 1) * 2.51 + 1)));
+    const startPage = RUB_START_PAGES[rubNumber - 1] || 1;
     const pages = await this.searchPages(startPage);
 
     return [

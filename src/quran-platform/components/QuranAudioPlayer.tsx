@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { useQuranContext } from '../store/QuranContext';
 import { QuranDataService } from '../services/QuranDataService';
-import { AudioCacheService, FullSurahDownloadProgress, FullSurahOfflineStatus } from '../services/audioCacheService';
+import { AudioCacheService, FullSurahDownloadProgress, FullSurahOfflineStatus, PartialSurahDownloadMeta } from '../services/audioCacheService';
 import { AudioTimingService, SurahTimingsResult } from '../services/audioTimingService';
 import {
   getFullSurahAudioUrl,
@@ -87,6 +87,7 @@ const QuranAudioPlayer = () => {
   const [showCustomSurahsPicker, setShowCustomSurahsPicker] = useState(false);
   const [selectedBatchSurahs, setSelectedBatchSurahs] = useState<number[]>([1, 18, 36, 67]);
   const [downloadedBatchSurahs, setDownloadedBatchSurahs] = useState<Set<number>>(new Set());
+  const [partialBatchMap, setPartialBatchMap] = useState<Record<number, PartialSurahDownloadMeta>>({});
   const [surahSearchQuery, setSurahSearchQuery] = useState('');
   const [isBatchDownloading, setIsBatchDownloading] = useState(false);
   const batchAbortRef = useRef<AbortController | null>(null);
@@ -99,6 +100,7 @@ const QuranAudioPlayer = () => {
     percentage: number;
     loadedBytes: number;
     totalBytes: number;
+    isPaused?: boolean;
   } | null>(null);
 
   // Verse delay waiting states
@@ -113,6 +115,7 @@ const QuranAudioPlayer = () => {
 
   // Download/Offline cache states (unified single full-surah MP3 persistence)
   const [fullSurahOfflineStatus, setFullSurahOfflineStatus] = useState<FullSurahOfflineStatus>({ isDownloaded: false, sizeBytes: 0 });
+  const [partialStatus, setPartialStatus] = useState<PartialSurahDownloadMeta | null>(null);
   const [fullSurahDownloadProgress, setFullSurahDownloadProgress] = useState<FullSurahDownloadProgress | null>(null);
   const [isFullSurahPlayingFromOffline, setIsFullSurahPlayingFromOffline] = useState(false);
   const [resolvedAudioState, setResolvedAudioState] = useState<{ targetUrl: string; playableSrc: string }>({
@@ -212,8 +215,12 @@ const QuranAudioPlayer = () => {
   };
 
   const refreshDownloadedBatchSurahs = async () => {
-    const downloadedSet = await AudioCacheService.getDownloadedFullSurahNumbers(reciter);
+    const [downloadedSet, partialMap] = await Promise.all([
+      AudioCacheService.getDownloadedFullSurahNumbers(reciter),
+      AudioCacheService.getPartialDownloadMap(reciter)
+    ]);
     setDownloadedBatchSurahs(downloadedSet);
+    setPartialBatchMap(partialMap);
   };
 
   useEffect(() => {
@@ -232,6 +239,7 @@ const QuranAudioPlayer = () => {
     const totalSurahs = orderedSurahs.length;
     let completedSurahs = 0;
     let skippedSurahs = 0;
+    let interruptedByNetwork = false;
 
     for (const surahNum of orderedSurahs) {
       if (controller.signal.aborted) break;
@@ -266,19 +274,25 @@ const QuranAudioPlayer = () => {
         // Proceed to download check on storage lookup hiccup
       }
 
+      const existingPartial = await AudioCacheService.getPartialDownloadStatus(reciter, surahNum);
+      const initialLoaded = existingPartial?.loadedBytes || 0;
+      const initialTotal = existingPartial?.totalBytes || 0;
+      const initialPct = initialTotal > 0 ? Math.min(99, Math.round((initialLoaded / initialTotal) * 100)) : 0;
+
       setBatchDownloadInfo({
         totalSurahs,
         completedSurahs,
         skippedSurahs,
         currentSurahNumber: surahNum,
         currentSurahName: surahName,
-        percentage: 0,
-        loadedBytes: 0,
-        totalBytes: 0
+        percentage: initialPct,
+        loadedBytes: initialLoaded,
+        totalBytes: initialTotal
       });
 
+      let surahDone = false;
       try {
-        await AudioCacheService.downloadFullSurahFile(
+        surahDone = await AudioCacheService.downloadFullSurahFile(
           surahNum,
           reciter,
           (prog) => {
@@ -286,31 +300,41 @@ const QuranAudioPlayer = () => {
               ...prev,
               percentage: prog.percentage,
               loadedBytes: prog.loadedBytes,
-              totalBytes: prog.totalBytes
+              totalBytes: prog.totalBytes,
+              isPaused: prog.status === 'paused'
             } : null);
           },
           controller.signal
         );
-        if (!controller.signal.aborted) {
+        if (surahDone && !controller.signal.aborted) {
           setDownloadedBatchSurahs(prev => {
             const next = new Set(prev);
             next.add(surahNum);
             return next;
           });
+        } else if (!surahDone && !controller.signal.aborted && !navigator.onLine) {
+          interruptedByNetwork = true;
+          break;
         }
       } catch (err) {
         if (controller.signal.aborted) break;
+        if (!navigator.onLine) {
+          interruptedByNetwork = true;
+          break;
+        }
         console.warn(`Failed downloading full audio file for surah ${surahNum}:`, err);
       }
 
       if (controller.signal.aborted) break;
 
-      completedSurahs++;
-      setBatchDownloadInfo(prev => prev ? {
-        ...prev,
-        completedSurahs,
-        percentage: 100
-      } : null);
+      if (surahDone) {
+        completedSurahs++;
+        setBatchDownloadInfo(prev => prev ? {
+          ...prev,
+          completedSurahs,
+          percentage: 100
+        } : null);
+      }
     }
 
     const wasAborted = controller.signal.aborted;
@@ -319,8 +343,8 @@ const QuranAudioPlayer = () => {
     await checkDownloadStatus();
     await refreshDownloadedBatchSurahs();
 
-    if (wasAborted) {
-      setBatchDownloadInfo(null);
+    if (wasAborted || interruptedByNetwork) {
+      setBatchDownloadInfo(prev => prev ? { ...prev, isPaused: true } : null);
     } else {
       setTimeout(() => {
         setBatchDownloadInfo(null);
@@ -328,11 +352,11 @@ const QuranAudioPlayer = () => {
     }
   };
 
-  const handleCancelBatchDownload = () => {
+  const handlePauseBatchDownload = () => {
     batchAbortRef.current?.abort();
     batchAbortRef.current = null;
     setIsBatchDownloading(false);
-    setBatchDownloadInfo(null);
+    refreshDownloadedBatchSurahs();
   };
 
   // Reset fallback state and progress when Surah or Reciter changes
@@ -382,8 +406,28 @@ const QuranAudioPlayer = () => {
   };
 
   const checkDownloadStatus = async () => {
-    const fullStatus = await AudioCacheService.getFullSurahOfflineStatus(reciter, currentSurah);
+    const [fullStatus, partial] = await Promise.all([
+      AudioCacheService.getFullSurahOfflineStatus(reciter, currentSurah),
+      AudioCacheService.getPartialDownloadStatus(reciter, currentSurah)
+    ]);
     setFullSurahOfflineStatus(fullStatus);
+    setPartialStatus(fullStatus.isDownloaded ? null : partial);
+
+    const taskId = `quran-full-surah-${currentSurah}-${reciter}`;
+    const activeTask = DownloadManager.getTask(taskId);
+    if (activeTask && activeTask.status !== 'completed') {
+      const loaded = activeTask.loadedBytes ?? partial?.loadedBytes ?? 0;
+      const total = activeTask.totalBytes ?? partial?.totalBytes ?? 0;
+      setFullSurahDownloadProgress({
+        loadedBytes: loaded,
+        totalBytes: total,
+        percentage: activeTask.progress || 0,
+        status: activeTask.status === 'downloading' ? 'downloading' : activeTask.status === 'error' ? 'error' : 'paused',
+        error: activeTask.errorMsg
+      });
+    } else {
+      setFullSurahDownloadProgress(null);
+    }
   };
 
   useEffect(() => {
@@ -392,14 +436,27 @@ const QuranAudioPlayer = () => {
 
   useEffect(() => {
     const handleFullSurahCacheEvent = () => {
-      AudioCacheService.getFullSurahOfflineStatus(reciter, currentSurah).then(setFullSurahOfflineStatus);
+      checkDownloadStatus();
       if (showCustomSurahsPicker) {
-        AudioCacheService.getDownloadedFullSurahNumbers(reciter).then(setDownloadedBatchSurahs);
+        refreshDownloadedBatchSurahs();
+      }
+    };
+    const handleTaskProgressEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (detail?.surahNumber === currentSurah && normalizeReciterId(detail?.reciterId) === normalizeReciterId(reciter)) {
+        if (detail.progress) {
+          setFullSurahDownloadProgress(detail.progress);
+          if (detail.progress.status === 'completed') {
+            checkDownloadStatus();
+          }
+        }
       }
     };
     window.addEventListener('quran_full_surah_cache_changed', handleFullSurahCacheEvent);
+    window.addEventListener('quran_download_task_progress', handleTaskProgressEvent);
     return () => {
       window.removeEventListener('quran_full_surah_cache_changed', handleFullSurahCacheEvent);
+      window.removeEventListener('quran_download_task_progress', handleTaskProgressEvent);
     };
   }, [currentSurah, reciter, showCustomSurahsPicker]);
 
@@ -407,6 +464,9 @@ const QuranAudioPlayer = () => {
     const sName = getCleanSurahName(surahData?.number === currentSurah ? surahData.name : currentSurahMeta.name);
     const rName = selectedReciterObj?.name || '';
     const taskId = `quran-full-surah-${currentSurah}-${reciter}`;
+    const initialPct = partialStatus && partialStatus.totalBytes > 0
+      ? Math.min(99, Math.round((partialStatus.loadedBytes / partialStatus.totalBytes) * 100))
+      : 0;
 
     DownloadManager.addTask({
       id: taskId,
@@ -414,32 +474,70 @@ const QuranAudioPlayer = () => {
       type: 'quran-full-surah',
       payload: { surahNumber: currentSurah, reciterId: reciter },
       totalItems: 100,
+      initialProgress: initialPct,
+      loadedBytes: partialStatus?.loadedBytes || 0,
+      totalBytes: partialStatus?.totalBytes || 0,
       execute: async (task, signal) => {
-        await AudioCacheService.downloadFullSurahFile(
+        const ok = await AudioCacheService.downloadFullSurahFile(
           currentSurah,
           reciter,
           (prog) => {
-            DownloadManager.updateProgress(task.id, prog.percentage, 100, prog.percentage);
+            DownloadManager.updateProgress(task.id, prog.percentage, 100, prog.percentage, prog.loadedBytes, prog.totalBytes);
             setFullSurahDownloadProgress(prog);
-            if (prog.status === 'completed' || prog.status === 'error') {
+            if (prog.status === 'paused' && !signal.aborted) {
+              DownloadManager.pauseTask(task.id, prog.error || 'انقطع الاتصال — محفوظ للمواصلة', false);
+              AudioCacheService.getPartialDownloadStatus(reciter, currentSurah).then(setPartialStatus);
+            } else if (prog.status === 'completed') {
               checkDownloadStatus();
-              setTimeout(() => setFullSurahDownloadProgress(null), 4000);
+              setTimeout(() => setFullSurahDownloadProgress(null), 3500);
+            } else if (prog.status === 'error') {
+              AudioCacheService.getPartialDownloadStatus(reciter, currentSurah).then(setPartialStatus);
             }
           },
           signal
         );
+        if (!ok && !signal.aborted) {
+          const latestPartial = await AudioCacheService.getPartialDownloadStatus(reciter, currentSurah);
+          if (latestPartial && latestPartial.loadedBytes > 0) {
+            setPartialStatus(latestPartial);
+            DownloadManager.pauseTask(task.id, 'توقف مؤقت — اضغط للمواصلة من حيث توقف', false);
+            return;
+          }
+          throw new Error('تعذر إكمال التحميل');
+        }
       }
     });
   };
 
-  const handleCancelFullSurahDownload = () => {
-    DownloadManager.cancelTask(`quran-full-surah-${currentSurah}-${reciter}`);
+  const handlePauseFullSurahDownload = () => {
+    const taskId = `quran-full-surah-${currentSurah}-${reciter}`;
+    DownloadManager.pauseTask(taskId, 'متوقف مؤقتاً — تم حفظ التقدم', true);
+    AudioCacheService.getPartialDownloadStatus(reciter, currentSurah).then((p) => {
+      setPartialStatus(p);
+      if (p && p.loadedBytes > 0) {
+        const pct = p.totalBytes > 0 ? Math.min(99, Math.round((p.loadedBytes / p.totalBytes) * 100)) : 0;
+        setFullSurahDownloadProgress({
+          loadedBytes: p.loadedBytes,
+          totalBytes: p.totalBytes,
+          percentage: pct,
+          status: 'paused',
+          error: 'تم إيقاف التحميل مؤقتاً مع حفظ ما تم تحميله'
+        });
+      }
+    });
+  };
+
+  const handleDeletePartialDownload = async () => {
+    DownloadManager.cancelTask(`quran-full-surah-${currentSurah}-${reciter}`, true);
+    await AudioCacheService.deletePartialDownload(reciter, currentSurah);
+    setPartialStatus(null);
     setFullSurahDownloadProgress(null);
   };
 
   const handleDeleteFullSurahOffline = async () => {
     await AudioCacheService.deleteFullSurahOffline(reciter, currentSurah);
     setFullSurahOfflineStatus({ isDownloaded: false, sizeBytes: 0 });
+    setPartialStatus(null);
     setIsFullSurahPlayingFromOffline(false);
   };
 
@@ -1784,38 +1882,70 @@ const QuranAudioPlayer = () => {
                         </div>
 
                         {fullSurahDownloadProgress ? (
-                          <div className="space-y-1.5 pt-0.5">
+                          <div className="space-y-2 pt-0.5">
                             <div className="flex justify-between items-center text-[11px] text-gray-600 dark:text-gray-300">
                               <span className="flex items-center gap-1.5 font-bold">
-                                <Loader2 size={13} className="animate-spin text-emerald-600" />
-                                <span>
-                                  جاري حفظ سورة {getCleanSurahName(surahData?.number === currentSurah ? surahData.name : currentSurahMeta.name)}:{' '}
+                                {fullSurahDownloadProgress.status === 'downloading' ? (
+                                  <Loader2 size={13} className="animate-spin text-emerald-600" />
+                                ) : fullSurahDownloadProgress.status === 'paused' ? (
+                                  <Pause size={13} className="text-amber-600" />
+                                ) : null}
+                                <span className="tabular-nums">
+                                  {fullSurahDownloadProgress.status === 'paused' ? 'متوقف مؤقتاً:' : 'جاري حفظ'} سورة {getCleanSurahName(surahData?.number === currentSurah ? surahData.name : currentSurahMeta.name)}:{' '}
                                   {fullSurahDownloadProgress.totalBytes > 0
                                     ? `${formatMegabytes(fullSurahDownloadProgress.loadedBytes)} / ${formatMegabytes(fullSurahDownloadProgress.totalBytes)} م.ب`
                                     : `${formatMegabytes(fullSurahDownloadProgress.loadedBytes)} م.ب`}
                                 </span>
                               </span>
-                              <div className="flex items-center gap-2">
-                                <span className="font-black text-emerald-600 dark:text-emerald-400">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
                                   {fullSurahDownloadProgress.percentage}%
                                 </span>
                                 {fullSurahDownloadProgress.status === 'downloading' && (
                                   <button
                                     type="button"
-                                    onClick={handleCancelFullSurahDownload}
-                                    className="text-[10px] px-2 py-0.5 rounded-md bg-red-500/10 text-red-600 hover:bg-red-500/20 font-bold cursor-pointer"
+                                    onClick={handlePauseFullSurahDownload}
+                                    className="text-[10px] px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 font-bold cursor-pointer flex items-center gap-1"
                                   >
-                                    إلغاء
+                                    <Pause size={10} />
+                                    <span>إيقاف مؤقت</span>
                                   </button>
+                                )}
+                                {(fullSurahDownloadProgress.status === 'paused' || fullSurahDownloadProgress.status === 'error') && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={handleDownloadFullSurahOffline}
+                                      className="text-[10px] px-2 py-0.5 rounded-md bg-emerald-600 text-white hover:bg-emerald-700 font-bold cursor-pointer flex items-center gap-1"
+                                    >
+                                      <Play size={10} />
+                                      <span>مواصلة</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={handleDeletePartialDownload}
+                                      className="p-1 rounded-md bg-red-500/10 text-red-600 hover:bg-red-500/20 cursor-pointer"
+                                      title="حذف الجزء المحفوظ"
+                                    >
+                                      <Trash2 size={11} />
+                                    </button>
+                                  </>
                                 )}
                               </div>
                             </div>
                             <div className="w-full bg-gray-200 dark:bg-gray-700 h-2 rounded-full overflow-hidden">
                               <div
-                                className="bg-emerald-600 dark:bg-emerald-400 h-full rounded-full transition-all duration-200"
+                                className={`h-full rounded-full transition-all duration-200 ${
+                                  fullSurahDownloadProgress.status === 'paused' ? 'bg-amber-500' : 'bg-emerald-600 dark:bg-emerald-400'
+                                }`}
                                 style={{ width: `${fullSurahDownloadProgress.percentage}%` }}
                               />
                             </div>
+                            {fullSurahDownloadProgress.status === 'paused' && (
+                              <p className="text-[11px] text-amber-700 dark:text-amber-300 font-bold">
+                                {fullSurahDownloadProgress.error || 'متوقف مؤقتاً — يمكنك المواصلة في أي وقت دون فقدان التقدم'}
+                              </p>
+                            )}
                             {fullSurahDownloadProgress.status === 'completed' && (
                               <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">
                                 تم حفظ سورة {getCleanSurahName(surahData?.number === currentSurah ? surahData.name : currentSurahMeta.name)} بنجاح وتعمل الآن محلياً دون إنترنت!
@@ -1834,16 +1964,37 @@ const QuranAudioPlayer = () => {
                                 هذه السورة غير متوفرة بصوت القارئ {selectedReciterObj.name}
                               </div>
                             ) : !fullSurahOfflineStatus.isDownloaded ? (
-                              <button
-                                type="button"
-                                onClick={handleDownloadFullSurahOffline}
-                                className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold flex items-center justify-center gap-2 transition-colors shadow-xs cursor-pointer active:scale-98"
-                              >
-                                <Download size={15} />
-                                <span>
-                                  تحميل سورة {getCleanSurahName(surahData?.number === currentSurah ? surahData.name : currentSurahMeta.name)} كاملة أوفلاين
-                                </span>
-                              </button>
+                              partialStatus && partialStatus.loadedBytes > 0 ? (
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={handleDownloadFullSurahOffline}
+                                    className="flex-1 py-2.5 px-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer"
+                                  >
+                                    <Play size={14} />
+                                    <span>مواصلة التحميل ({formatMegabytes(partialStatus.loadedBytes)} م.ب محفوظة)</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleDeletePartialDownload}
+                                    className="p-2.5 bg-red-500/10 hover:bg-red-500/20 text-red-600 rounded-xl border border-red-200 dark:border-red-900/30 cursor-pointer"
+                                    title="حذف الجزء المحفوظ"
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={handleDownloadFullSurahOffline}
+                                  className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold flex items-center justify-center gap-2 transition-colors shadow-xs cursor-pointer active:scale-98"
+                                >
+                                  <Download size={15} />
+                                  <span>
+                                    تحميل سورة {getCleanSurahName(surahData?.number === currentSurah ? surahData.name : currentSurahMeta.name)} كاملة أوفلاين
+                                  </span>
+                                </button>
+                              )
                             ) : (
                               <button
                                 type="button"
@@ -1984,13 +2135,25 @@ const QuranAudioPlayer = () => {
                     />
                   </div>
 
-                  {/* Batch Download Progress Status (If active) */}
+                  {/* Batch Download Progress Status (If active or paused) */}
                   {batchDownloadInfo && (
-                    <div className="bg-emerald-500/10 dark:bg-emerald-500/15 p-3.5 rounded-2xl border border-emerald-500/30 space-y-2">
+                    <div className={`p-3.5 rounded-2xl border space-y-2 ${
+                      batchDownloadInfo.isPaused
+                        ? 'bg-amber-500/10 border-amber-500/30'
+                        : 'bg-emerald-500/10 dark:bg-emerald-500/15 border-emerald-500/30'
+                    }`}>
                       <div className="flex items-center justify-between gap-2 font-bold">
-                        <span className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200">
-                          <Loader2 size={14} className="animate-spin text-emerald-600" />
-                          جاري حفظ ملف: {batchDownloadInfo.currentSurahName} ({Math.min(batchDownloadInfo.completedSurahs + 1, batchDownloadInfo.totalSurahs)} من {batchDownloadInfo.totalSurahs})
+                        <span className={`flex items-center gap-2 ${
+                          batchDownloadInfo.isPaused ? 'text-amber-800 dark:text-amber-200' : 'text-emerald-800 dark:text-emerald-200'
+                        }`}>
+                          {batchDownloadInfo.isPaused ? (
+                            <Pause size={14} className="text-amber-600" />
+                          ) : (
+                            <Loader2 size={14} className="animate-spin text-emerald-600" />
+                          )}
+                          {batchDownloadInfo.isPaused
+                            ? `توقف مؤقت عند ${batchDownloadInfo.currentSurahName} — التقدم محفوظ للمواصلة`
+                            : `جاري حفظ ملف: ${batchDownloadInfo.currentSurahName} (${Math.min(batchDownloadInfo.completedSurahs + 1, batchDownloadInfo.totalSurahs)} من ${batchDownloadInfo.totalSurahs})`}
                         </span>
                         <span className="text-emerald-700 dark:text-emerald-300 font-black tabular-nums">
                           {batchDownloadInfo.percentage}%
@@ -2005,11 +2168,13 @@ const QuranAudioPlayer = () => {
                       )}
                       <div className="w-full bg-gray-200 dark:bg-gray-700 h-2 rounded-full overflow-hidden">
                         <div 
-                          className="bg-emerald-600 h-full rounded-full transition-all duration-300"
+                          className={`h-full rounded-full transition-all duration-300 ${
+                            batchDownloadInfo.isPaused ? 'bg-amber-500' : 'bg-emerald-600'
+                          }`}
                           style={{ width: `${batchDownloadInfo.percentage}%` }}
                         />
                       </div>
-                      {batchDownloadInfo.completedSurahs === batchDownloadInfo.totalSurahs && (
+                      {!batchDownloadInfo.isPaused && batchDownloadInfo.completedSurahs === batchDownloadInfo.totalSurahs && (
                         <p className="text-emerald-600 dark:text-emerald-400 font-bold text-[11px] text-center">
                           اكتمل تحميل وحفظ جميع السور المحددة بنجاح!
                         </p>
@@ -2029,6 +2194,10 @@ const QuranAudioPlayer = () => {
                       .map(s => {
                         const isSelected = selectedBatchSurahs.includes(s.number);
                         const isAlreadyDownloaded = downloadedBatchSurahs.has(s.number);
+                        const partialMeta = !isAlreadyDownloaded ? partialBatchMap[s.number] : undefined;
+                        const partialPct = partialMeta && partialMeta.totalBytes > 0
+                          ? Math.min(99, Math.round((partialMeta.loadedBytes / partialMeta.totalBytes) * 100))
+                          : 0;
                         const cleanName = getCleanSurahName(s.name);
                         return (
                           <button
@@ -2047,11 +2216,16 @@ const QuranAudioPlayer = () => {
                                 {s.number}
                               </span>
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
                                   <span className="font-bold truncate">سورة {cleanName}</span>
                                   {isAlreadyDownloaded && (
                                     <span className="text-[9px] px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold shrink-0">
                                       محملة
+                                    </span>
+                                  )}
+                                  {partialMeta && partialMeta.loadedBytes > 0 && (
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-bold shrink-0 tabular-nums">
+                                      محمل جزئياً {partialPct > 0 ? `${partialPct}%` : `${formatMegabytes(partialMeta.loadedBytes)}م.ب`}
                                     </span>
                                   )}
                                 </div>
@@ -2081,14 +2255,14 @@ const QuranAudioPlayer = () => {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => isBatchDownloading ? handleCancelBatchDownload() : setShowCustomSurahsPicker(false)}
+                      onClick={() => isBatchDownloading ? handlePauseBatchDownload() : setShowCustomSurahsPicker(false)}
                       className={`px-4 py-2 rounded-xl font-bold text-xs cursor-pointer ${
                         isBatchDownloading
-                          ? 'bg-red-500/10 text-red-600 hover:bg-red-500/20'
+                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25'
                           : 'text-gray-600 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-800'
                       }`}
                     >
-                      {isBatchDownloading ? 'إيقاف التحميل' : 'إلغاء'}
+                      {isBatchDownloading ? 'إيقاف مؤقت وحفظ التقدم' : 'إغلاق'}
                     </button>
 
                     <button
@@ -2105,7 +2279,9 @@ const QuranAudioPlayer = () => {
                       ) : (
                         <>
                           <Download size={14} />
-                          <span>تحميل السور المحددة ({selectedBatchSurahs.length})</span>
+                          <span>
+                            {batchDownloadInfo?.isPaused ? 'مواصلة تحميل المحدد' : `تحميل السور المحددة (${selectedBatchSurahs.length})`}
+                          </span>
                         </>
                       )}
                     </button>

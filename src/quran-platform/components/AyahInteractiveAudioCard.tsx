@@ -22,7 +22,9 @@ import {
   Clock,
   Mic2,
   Target,
-  CheckCircle
+  CheckCircle,
+  StickyNote,
+  Trash2
 } from 'lucide-react';
 import { useQuranContext } from '../store/QuranContext';
 import { QURAN_RECITERS, normalizeReciterId, isSurahAvailableForReciter } from '../../utils/quranAudio';
@@ -31,6 +33,15 @@ import { getCleanSurahName, toArabicNumerals } from './AyahMarker';
 import { QuranDataService } from '../services/QuranDataService';
 import { AudioCacheService } from '../services/audioCacheService';
 import { AudioTimingService } from '../services/audioTimingService';
+import {
+  HighlightColor,
+  HIGHLIGHT_COLOR_OPTIONS,
+  AyahNoteEntry,
+  loadHighlightsMap,
+  saveVerseHighlight,
+  loadNotesMap,
+  saveVerseNote
+} from '../utils/khatmaWird';
 
 export interface ActiveAyahTarget {
   surahNumber: number;
@@ -46,9 +57,13 @@ interface AyahInteractiveAudioCardProps {
   onCloseAyahTarget: () => void;
   activePlayingAyahText?: string;
   isAyahBookmarked: (surahNum: number, ayahNum: number) => boolean;
-  isAyahMarked: (surahNum: number, ayahNum: number) => boolean;
+  isAyahMarked?: (surahNum: number, ayahNum: number) => boolean;
   onToggleBookmark: (surahNum: number, ayahNum: number) => void;
-  onToggleMarkVerse: (surahNum: number, ayahNum: number) => void;
+  onToggleMarkVerse?: (surahNum: number, ayahNum: number) => void;
+  getAyahHighlightColor?: (surahNum: number, ayahNum: number) => HighlightColor | null;
+  onSetHighlightColor?: (surahNum: number, ayahNum: number, color: HighlightColor | null) => void;
+  getAyahNote?: (surahNum: number, ayahNum: number) => AyahNoteEntry | null;
+  onSaveAyahNote?: (surahNum: number, ayahNum: number, noteText: string) => void;
   onOpenTafsir: (surahNum: number, ayahNum: number) => void;
   onJumpToPlayingAyah?: (surahNum: number, ayahNum: number) => void;
 }
@@ -89,6 +104,10 @@ export const AyahInteractiveAudioCard: React.FC<AyahInteractiveAudioCardProps> =
   isAyahMarked,
   onToggleBookmark,
   onToggleMarkVerse,
+  getAyahHighlightColor,
+  onSetHighlightColor,
+  getAyahNote,
+  onSaveAyahNote,
   onOpenTafsir,
   onJumpToPlayingAyah
 }) => {
@@ -146,6 +165,10 @@ export const AyahInteractiveAudioCard: React.FC<AyahInteractiveAudioCardProps> =
     readAyahs: 0,
     streakDays: 0
   });
+  const lastStatsCacheRef = React.useRef<string>('');
+  const [showColorPicker, setShowColorPicker] = useState(false);
+  const [showNoteEditor, setShowNoteEditor] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
 
   // Subscribe to real-time playback telemetry from QuranAudioPlayer
   useEffect(() => {
@@ -170,10 +193,13 @@ export const AyahInteractiveAudioCard: React.FC<AyahInteractiveAudioCardProps> =
     };
   }, []);
 
-  // Refresh reading stats smoothly on session progress
+  // Refresh reading stats smoothly on session progress without redundant JSON parse churn
   useEffect(() => {
     try {
-      const raw = JSON.parse(localStorage.getItem('quran_stats') || '{}');
+      const rawStr = localStorage.getItem('quran_stats') || '{}';
+      if (rawStr === lastStatsCacheRef.current) return;
+      lastStatsCacheRef.current = rawStr;
+      const raw = JSON.parse(rawStr);
       setDailyStats({
         readAyahs: raw.readAyahs || 0,
         streakDays: raw.streakDays || 0
@@ -275,13 +301,50 @@ export const AyahInteractiveAudioCard: React.FC<AyahInteractiveAudioCardProps> =
 
   const surahHasReciterAudio = isSurahAvailableForReciter(reciter, targetSurahNum);
 
+  const targetHighlightColor: HighlightColor | null = getAyahHighlightColor
+    ? getAyahHighlightColor(targetSurahNum, targetAyahNum)
+    : (loadHighlightsMap()[`${targetSurahNum}_${targetAyahNum}`] || (isAyahMarked?.(targetSurahNum, targetAyahNum) ? 'amber' : null));
+
+  const targetNote: AyahNoteEntry | null = getAyahNote
+    ? getAyahNote(targetSurahNum, targetAyahNum)
+    : (loadNotesMap()[`${targetSurahNum}_${targetAyahNum}`] || null);
+
   const isTargetBookmarked = isAyahBookmarked(targetSurahNum, targetAyahNum);
-  const isTargetMarked = isAyahMarked(targetSurahNum, targetAyahNum);
+  const isTargetMarked = Boolean(targetHighlightColor);
   const isTargetCopied = copiedKey === `${targetSurahNum}-${targetAyahNum}`;
   const isPlayingTargetAyah =
     playingAyahNumber === targetAyahNum &&
     currentSurah === targetSurahNum &&
     isAudioPlaying;
+
+  useEffect(() => {
+    setShowColorPicker(false);
+    setShowNoteEditor(false);
+    setNoteDraft(targetNote?.text || '');
+  }, [targetSurahNum, targetAyahNum]);
+
+  const applyHighlightColor = (sNum: number, aNum: number, color: HighlightColor | null) => {
+    if (onSetHighlightColor) {
+      onSetHighlightColor(sNum, aNum, color);
+    } else if (onToggleMarkVerse) {
+      saveVerseHighlight(sNum, aNum, color);
+      if (Boolean(color) !== Boolean(isAyahMarked?.(sNum, aNum))) {
+        onToggleMarkVerse(sNum, aNum);
+      }
+    } else {
+      saveVerseHighlight(sNum, aNum, color);
+    }
+    setShowColorPicker(false);
+  };
+
+  const applySaveNote = (sNum: number, aNum: number, text: string) => {
+    if (onSaveAyahNote) {
+      onSaveAyahNote(sNum, aNum, text);
+    } else {
+      saveVerseNote(sNum, aNum, text);
+    }
+    setShowNoteEditor(false);
+  };
 
   // Lightweight seek preview lookup when inspecting Ayah > 1
   useEffect(() => {
@@ -459,7 +522,7 @@ export const AyahInteractiveAudioCard: React.FC<AyahInteractiveAudioCardProps> =
           )}
 
           {/* COMPACT SINGLE-ROW SECONDARY AYAH TOOLS */}
-          <div className="grid grid-cols-5 gap-1 select-none">
+          <div className="grid grid-cols-6 gap-1 select-none">
             <button
               type="button"
               onClick={(e) => {
@@ -477,7 +540,8 @@ export const AyahInteractiveAudioCard: React.FC<AyahInteractiveAudioCardProps> =
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onToggleMarkVerse(targetSurahNum, targetAyahNum);
+                setShowNoteEditor(false);
+                setShowColorPicker(prev => !prev);
               }}
               className={`min-h-[36px] flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-xl transition-all border cursor-pointer active:scale-95 whitespace-nowrap ${
                 isTargetMarked
@@ -486,7 +550,25 @@ export const AyahInteractiveAudioCard: React.FC<AyahInteractiveAudioCardProps> =
               }`}
             >
               <Sparkles size={13} className={isTargetMarked ? 'fill-current' : 'text-amber-500'} />
-              <span className="text-[10px] font-bold">{isTargetMarked ? 'مميزة' : 'تمييز'}</span>
+              <span className="text-[10px] font-bold">تلوين</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowColorPicker(false);
+                setNoteDraft(targetNote?.text || '');
+                setShowNoteEditor(prev => !prev);
+              }}
+              className={`min-h-[36px] flex flex-col items-center justify-center gap-0.5 py-1 px-1 rounded-xl transition-all border cursor-pointer active:scale-95 whitespace-nowrap ${
+                targetNote
+                  ? 'bg-sky-600 text-white border-sky-700 shadow-xs'
+                  : 'bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-750'
+              }`}
+            >
+              <StickyNote size={13} />
+              <span className="text-[10px] font-bold">ملاحظة</span>
             </button>
 
             <button
@@ -502,7 +584,7 @@ export const AyahInteractiveAudioCard: React.FC<AyahInteractiveAudioCardProps> =
               }`}
             >
               <Bookmark size={13} className={isTargetBookmarked ? 'fill-current' : ''} />
-              <span className="text-[10px] font-bold">{isTargetBookmarked ? 'محفوظة' : 'حفظ'}</span>
+              <span className="text-[10px] font-bold">حفظ</span>
             </button>
 
             <button
@@ -531,6 +613,86 @@ export const AyahInteractiveAudioCard: React.FC<AyahInteractiveAudioCardProps> =
               <span className="text-[10px] font-bold">حلقة</span>
             </button>
           </div>
+
+          {showColorPicker && (
+            <div className="flex items-center justify-between gap-1.5 bg-gray-50 dark:bg-gray-800/90 border border-gray-200 dark:border-gray-700 rounded-xl p-2">
+              <div className="flex items-center gap-1.5">
+                {HIGHLIGHT_COLOR_OPTIONS.map((opt) => {
+                  const active = targetHighlightColor === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        applyHighlightColor(targetSurahNum, targetAyahNum, active ? null : opt.id);
+                      }}
+                      className={`px-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-all ${
+                        active
+                          ? 'bg-white dark:bg-gray-900 border-gray-800 dark:border-white ring-1 ring-emerald-500'
+                          : 'bg-white/70 dark:bg-gray-900/60 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200'
+                      }`}
+                    >
+                      <span className={`w-2.5 h-2.5 rounded-full ${opt.dotClass}`} />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {targetHighlightColor && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    applyHighlightColor(targetSurahNum, targetAyahNum, null);
+                  }}
+                  className="text-[10px] text-red-600 font-bold px-2 py-1 rounded-lg hover:bg-red-500/10 cursor-pointer"
+                >
+                  إزالة
+                </button>
+              )}
+            </div>
+          )}
+
+          {showNoteEditor && (
+            <div className="bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800/50 rounded-xl p-2 space-y-2">
+              <textarea
+                rows={2}
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                onClick={(e) => e.stopPropagation()}
+                placeholder="اكتب خاطرة أو فائدة أو ملحوظة حفظ لهذه الآية..."
+                className="w-full bg-white dark:bg-gray-900 border border-sky-200 dark:border-gray-700 rounded-lg p-2 text-xs text-gray-900 dark:text-white outline-none focus:border-sky-500 resize-none"
+              />
+              <div className="flex items-center justify-between gap-2">
+                {targetNote ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      applySaveNote(targetSurahNum, targetAyahNum, '');
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-red-500/10 text-red-600 hover:bg-red-500/20 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 size={11} />
+                    <span>حذف الملاحظة</span>
+                  </button>
+                ) : (
+                  <span className="text-[10px] text-gray-500">تحفظ في سجل المحفوظات والملاحظات</span>
+                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    applySaveNote(targetSurahNum, targetAyahNum, noteDraft);
+                  }}
+                  className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  حفظ الملاحظة
+                </button>
+              </div>
+            </div>
+          )}
         </motion.div>
       ) : shouldRenderLiveCard ? (
         <motion.div
@@ -841,15 +1003,18 @@ export const AyahInteractiveAudioCard: React.FC<AyahInteractiveAudioCardProps> =
 
                         <button
                           type="button"
-                          onClick={() => onToggleMarkVerse(currentSurah, activePlayingAyah)}
+                          onClick={() => {
+                            const nextColor: HighlightColor | null = targetHighlightColor ? null : 'amber';
+                            applyHighlightColor(currentSurah, activePlayingAyah, nextColor);
+                          }}
                           className={`min-h-[38px] rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
-                            isAyahMarked(currentSurah, activePlayingAyah)
+                            isTargetMarked
                               ? 'bg-amber-500 text-white border-amber-600'
                               : 'bg-gray-50 dark:bg-gray-800/80 hover:bg-gray-100 dark:hover:bg-gray-800 border-gray-200/70 dark:border-gray-700/70 text-gray-700 dark:text-gray-300'
                           }`}
                         >
                           <Sparkles size={13} />
-                          <span>{isAyahMarked(currentSurah, activePlayingAyah) ? 'مميزة' : 'تمييز'}</span>
+                          <span>{isTargetMarked ? 'ملوّنة' : 'تلوين'}</span>
                         </button>
 
                         <button

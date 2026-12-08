@@ -1,10 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { 
   BarChart2, BookOpen, Clock, Award, Flame, Target, Star, Shield, Trophy, 
-  Plus, Check, Trash2, Calendar, Sparkles, CheckCircle2, TrendingUp
+  Plus, Check, Trash2, Calendar, Sparkles, CheckCircle2, TrendingUp, ArrowLeft
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar } from 'recharts';
+import { useQuranContext } from '../store/QuranContext';
+import {
+  getWirdStatus,
+  updateDailyPlanSettings,
+  getDeterministicWeeklyHistory,
+  WirdComputedStatus
+} from '../utils/khatmaWird';
 
 interface KhatmaItem {
   id: string;
@@ -18,6 +25,7 @@ interface KhatmaItem {
 }
 
 const QuranStats: React.FC = () => {
+  const { openReaderAtPage } = useQuranContext();
   const [stats, setStats] = useState({
     readAyahs: 0,
     readMinutes: 0,
@@ -27,6 +35,7 @@ const QuranStats: React.FC = () => {
   });
 
   const [khatmasList, setKhatmasList] = useState<KhatmaItem[]>([]);
+  const [wirdStatus, setWirdStatus] = useState<WirdComputedStatus>(() => getWirdStatus());
   const [showAddKhatmaModal, setShowAddKhatmaModal] = useState<boolean>(false);
   const [newKhatmaTitle, setNewKhatmaTitle] = useState<string>('ختمة تلاوة جديدة');
   const [newKhatmaType, setNewKhatmaType] = useState<'tilawah' | 'memorization' | 'tadabbur'>('tilawah');
@@ -48,31 +57,8 @@ const QuranStats: React.FC = () => {
     evalModeLabel?: string;
   }>>([]);
 
-  // Memorization History Data (mocked based on current stats for demo purposes)
-  const [historyData, setHistoryData] = useState<any[]>([]);
-
-  const generateHistoryData = (totalMemorized: number) => {
-    // Generate some mock history data that leads up to the current total
-    const data = [];
-    const days = 7;
-    let current = Math.max(0, totalMemorized - 30); // start from some baseline
-    
-    const dayNames = ['السبت', 'الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
-    const today = new Date().getDay();
-    
-    for (let i = 6; i >= 0; i--) {
-      const dayIdx = (today - i + 7) % 7;
-      const increase = i === 0 ? (totalMemorized - current) : Math.floor(Math.random() * 8);
-      current += increase;
-      
-      data.push({
-        name: dayNames[dayIdx],
-        ayahs: current,
-        daily: increase
-      });
-    }
-    return data;
-  };
+  // Real deterministic weekly memorization & reading history
+  const [historyData, setHistoryData] = useState<Array<{ name: string; ayahs: number; daily: number }>>([]);
 
   const loadStatsAndKhatmas = () => {
     let savedStats = { readAyahs: 0, readMinutes: 0, streakDays: 0, khatmas: 0, memorizedAyahs: 0 };
@@ -126,11 +112,17 @@ const QuranStats: React.FC = () => {
     } catch {}
     setWeeklyHabit(savedHabit);
 
-    setHistoryData(generateHistoryData(savedStats.memorizedAyahs || 0));
+    setHistoryData(getDeterministicWeeklyHistory(savedStats.memorizedAyahs || 0));
+    setWirdStatus(getWirdStatus());
   };
 
   useEffect(() => {
     loadStatsAndKhatmas();
+    const handleWirdUpdated = () => loadStatsAndKhatmas();
+    window.addEventListener('quran_wird_updated', handleWirdUpdated);
+    return () => {
+      window.removeEventListener('quran_wird_updated', handleWirdUpdated);
+    };
   }, []);
 
   // Calculation for daily goal
@@ -321,6 +313,106 @@ const QuranStats: React.FC = () => {
           <h4 className="font-bold text-2xl text-gray-800">{stats.memorizedAyahs || 0}</h4>
           <p className="text-xs text-gray-500 mt-1">آيات تم حفظها</p>
         </motion.div>
+      </div>
+
+      {/* DAILY KHATMA & WIRD PLANNER */}
+      <div className="bg-gradient-to-br from-emerald-950 via-teal-950 to-emerald-900 text-white rounded-3xl p-5 sm:p-6 border border-amber-400/30 shadow-lg mb-8 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0">
+              <Calendar size={22} />
+            </div>
+            <div>
+              <h3 className="font-black text-base sm:text-lg text-white">خطة الختمة والورد اليومي</h3>
+              <p className="text-xs text-emerald-200/80">
+                هدفك: خَتم القرآن في {wirdStatus.plan.targetDays} يوماً ({wirdStatus.plan.pagesPerDay} صفحة/يوم)
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => openReaderAtPage(wirdStatus.nextUnreadWirdPage)}
+            className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-emerald-950 font-black text-xs flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+          >
+            <span>الانتقال لورد اليوم (ص {wirdStatus.nextUnreadWirdPage})</span>
+            <ArrowLeft size={14} />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white/10 rounded-2xl p-3.5 border border-white/10">
+          <div>
+            <span className="text-[11px] text-emerald-200/80 block">نطاق ورد اليوم</span>
+            <strong className="text-sm sm:text-base font-black text-amber-300">
+              صفحة {wirdStatus.wirdStartPage} ← {wirdStatus.wirdEndPage}
+            </strong>
+          </div>
+          <div>
+            <span className="text-[11px] text-emerald-200/80 block">إنجاز اليوم</span>
+            <strong className="text-sm sm:text-base font-black text-white">
+              {wirdStatus.readCountToday} / {Math.max(1, wirdStatus.wirdEndPage - wirdStatus.wirdStartPage + 1)} صفحة
+            </strong>
+          </div>
+          <div>
+            <span className="text-[11px] text-emerald-200/80 block">المتبقي لإتمام الختمة</span>
+            <strong className="text-sm sm:text-base font-black text-emerald-200">
+              ≈ {wirdStatus.estimatedDaysLeft} يوم
+            </strong>
+          </div>
+        </div>
+
+        <div className="w-full bg-white/15 rounded-full h-2.5 overflow-hidden">
+          <div
+            className="bg-amber-400 h-full rounded-full transition-all duration-500"
+            style={{
+              width: `${Math.min(
+                100,
+                Math.round(
+                  (wirdStatus.readCountToday / Math.max(1, wirdStatus.wirdEndPage - wirdStatus.wirdStartPage + 1)) * 100
+                )
+              )}%`
+            }}
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-emerald-200/80 font-bold ml-1">مدة الختمة:</span>
+            {[15, 30, 60, 90].map((days) => (
+              <button
+                key={days}
+                type="button"
+                onClick={() => setWirdStatus(updateDailyPlanSettings({ targetDays: days }))}
+                className={`px-2.5 py-1 rounded-lg font-bold transition-colors cursor-pointer ${
+                  wirdStatus.plan.targetDays === days
+                    ? 'bg-amber-400 text-emerald-950'
+                    : 'bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                {days} يوم
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-emerald-200/80 font-bold">صفحات/يوم:</span>
+            <button
+              type="button"
+              onClick={() => setWirdStatus(updateDailyPlanSettings({ pagesPerDay: Math.max(1, wirdStatus.plan.pagesPerDay - 1) }))}
+              className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 font-black cursor-pointer"
+            >
+              -
+            </button>
+            <span className="w-8 text-center font-black tabular-nums">{wirdStatus.plan.pagesPerDay}</span>
+            <button
+              type="button"
+              onClick={() => setWirdStatus(updateDailyPlanSettings({ pagesPerDay: Math.min(100, wirdStatus.plan.pagesPerDay + 1) }))}
+              className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/20 font-black cursor-pointer"
+            >
+              +
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* CERTIFIED MEMORIZED SURAHS SECTION */}

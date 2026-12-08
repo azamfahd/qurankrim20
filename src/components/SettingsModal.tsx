@@ -43,7 +43,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // Sync state when settings prop or modal visibility changes
   React.useEffect(() => {
     if (isOpen) {
-      const activeReciter = localStorage.getItem('quran_reciter') || settings.reciter || 'ar.faresabbad';
+      const activeReciter = settings.reciter || localStorage.getItem('anis_settings_reciter') || 'ar.faresabbad';
       setLocalSettings({ ...settings, reciter: activeReciter });
       void AppUpdateService.getCurrentAppMetadata().then((meta) => {
         setDisplayVersion(meta.version);
@@ -53,13 +53,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }, [settings, isOpen]);
 
   const handleSave = () => {
-    if (localSettings.reciter) {
-      try {
-        localStorage.setItem('quran_reciter', localSettings.reciter);
-        window.dispatchEvent(new CustomEvent('quran_reciter_changed', { detail: localSettings.reciter }));
-      } catch (e) {}
-    }
-    onSave(localSettings);
+    const nextReciter = localSettings.reciter || 'ar.faresabbad';
+    const nextSettings = { ...localSettings, reciter: nextReciter };
+    try {
+      localStorage.setItem('anis_settings_reciter', nextReciter);
+      window.dispatchEvent(new CustomEvent('anis_settings_reciter_changed', { detail: nextReciter }));
+    } catch (e) {}
+    onSave(nextSettings);
     onClose();
   };
 
@@ -400,17 +400,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-gray-600 mb-2">القارئ المفضل</label>
+                  <label className="block text-xs font-bold text-gray-600 mb-2">القارئ المفضل (لتلاوة آيات البحث والنتائج والمحفوظات)</label>
                   <div className="relative group/select">
                     <select 
                       value={normalizeReciterId(localSettings.reciter)}
                       onChange={(e) => {
                         const val = e.target.value;
                         setLocalSettings({ ...localSettings, reciter: val });
-                        try {
-                          localStorage.setItem('quran_reciter', val);
-                          window.dispatchEvent(new CustomEvent('quran_reciter_changed', { detail: val }));
-                        } catch {}
                       }}
                       className="w-full bg-gray-50/50 border border-[var(--color-border)] rounded-2xl py-3.5 pl-10 pr-12 text-sm focus:bg-white focus:ring-2 focus:ring-[var(--color-primary)]/20 focus:border-[var(--color-primary)] focus:outline-none transition-all shadow-inner appearance-none cursor-pointer"
                     >
@@ -445,6 +441,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <option value="ar.shaatree">أبو بكر الشاطري</option>
                         <option value="ar.hanirifai">هاني الرفاعي</option>
                         <option value="ar.abdullahbasfar">عبد الله بصفر</option>
+                        <option value="ar.mohammedsaadibrahim">محمد سعد إبراهيم (المصحف الكامل)</option>
+                        <option value="ar.islamsobhi">إسلام صبحي (109 سور متوفرة)</option>
+                        <option value="ar.muhammadsaadatallah">محمد سعد عطا الله (7 سور مختارة)</option>
                       </optgroup>
                     </select>
                     <div className="absolute inset-y-0 right-0 flex items-center pr-4 pointer-events-none text-gray-400 group-hover/select:text-[var(--color-primary)] transition-colors">
@@ -454,6 +453,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <ChevronDown size={16} />
                     </div>
                   </div>
+                  <p className="text-[10px] text-gray-400 mt-1.5 leading-relaxed">
+                    يُعتمد هذا القارئ لتشغيل الآيات في نتائج الأسئلة والبحث والمحفوظات بشكل مستقل تماماً عن القارئ المحدد داخل قسم المصحف.
+                  </p>
                 </div>
 
                 <div className="pt-2 bg-gray-50/50 p-4 rounded-2xl border border-[var(--color-border)]">

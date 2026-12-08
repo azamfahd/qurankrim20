@@ -18,6 +18,8 @@ jobs:
       ANDROID_SDK_ROOT: ${{ vars.ANDROID_HOME || '/usr/local/lib/android/sdk' }}
       ANIS_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANIS_RELEASE_KEYSTORE_BASE64 }}
       ANIS_RELEASE_STORE_PASSWORD: ${{ secrets.ANIS_RELEASE_STORE_PASSWORD }}
+      VITE_GEMINI_API_KEY: ${{ secrets.VITE_GEMINI_API_KEY || secrets.GEMINI_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.VITE_GEMINI_API_KEY }}
       RELEASE_VERSION: 1.1.${{ github.run_number }}
 
     steps:
@@ -40,7 +42,9 @@ jobs:
         run: npm ci
 
       - name: Build Web Application
-        run: npm run build
+        run: |
+          npm run build
+          rm -rf dist/audio
 
       - name: Generate Capacitor Assets
         run: |
@@ -58,6 +62,7 @@ jobs:
           npx cap add android || true
           npx @capacitor/assets generate --android || true
           npx cap sync android
+          rm -rf android/app/src/main/assets/public/audio
 
       - name: Restore and validate permanent release keystore
         run: |

@@ -455,7 +455,10 @@ export class AudioTimingService {
       return existing;
     }
 
-    // Avoid excessive memory/bandwidth use when streaming very long surahs (>20m) online
+    // Avoid excessive memory/bandwidth/CPU decode freezes when handling very long surahs (>25MB / ~20m+)
+    if (audioUrlOrBlob instanceof Blob && audioUrlOrBlob.size > 25 * 1024 * 1024) {
+      return null;
+    }
     if (typeof audioUrlOrBlob === 'string' && knownDurationSec && knownDurationSec > 1200) {
       return null;
     }

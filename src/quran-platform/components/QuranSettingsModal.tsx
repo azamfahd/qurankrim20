@@ -26,6 +26,8 @@ export const QuranSettingsModal: React.FC = () => {
     setMushafTheme,
     fontSize,
     setFontSize,
+    readerLayout,
+    setReaderLayout,
     currentPage,
     setCurrentPage,
     reciter,
@@ -268,11 +270,15 @@ export const QuranSettingsModal: React.FC = () => {
           quran_bookmarks: localStorage.getItem('quran_bookmarks'),
           quran_highlights: localStorage.getItem('quran_highlights'),
           quran_marked_verses: localStorage.getItem('quran_marked_verses'),
+          quran_notes: localStorage.getItem('quran_notes'),
           quran_stats: localStorage.getItem('quran_stats'),
           quran_quiz_stats: localStorage.getItem('quran_quiz_stats'),
           quran_reciter: localStorage.getItem('quran_reciter'),
           quran_theme: localStorage.getItem('quran_theme'),
+          quran_reader_layout: localStorage.getItem('quran_reader_layout'),
           quran_khatmas_list: localStorage.getItem('quran_khatmas_list'),
+          quran_khatma_daily_plan: localStorage.getItem('quran_khatma_daily_plan'),
+          quran_daily_history: localStorage.getItem('quran_daily_history'),
         }
       };
       const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
@@ -471,6 +477,41 @@ export const QuranSettingsModal: React.FC = () => {
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+
+                {/* Reader Layout Mode: Flexible vs Printed Medina 15-Line */}
+                <div className="bg-gray-50/80 dark:bg-gray-800/50 p-3 rounded-xl border border-gray-100 dark:border-gray-800 space-y-2">
+                  <span className="text-xs font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
+                    <BookOpen size={15} className="text-[var(--color-primary)]" />
+                    نمط عرض صفحات المصحف:
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setReaderLayout('flexible')}
+                      className={`p-2.5 rounded-xl border text-right transition-all cursor-pointer ${
+                        readerLayout === 'flexible'
+                          ? 'bg-[var(--color-primary)]/10 border-[var(--color-primary)] text-[var(--color-primary-dark)] dark:text-emerald-300 font-bold'
+                          : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">العرض المرن (الافتراضي)</div>
+                      <div className="text-[10px] text-gray-400 font-normal mt-0.5">يتكيف مع مقاس الشاشة والخط المكبر</div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setReaderLayout('printed')}
+                      className={`p-2.5 rounded-xl border text-right transition-all cursor-pointer ${
+                        readerLayout === 'printed'
+                          ? 'bg-[var(--color-primary)]/10 border-[var(--color-primary)] text-[var(--color-primary-dark)] dark:text-emerald-300 font-bold'
+                          : 'bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-300'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">المصحف الموزون (طابع مصحف المدينة)</div>
+                      <div className="text-[10px] text-gray-400 font-normal mt-0.5">إطار مزدوج وشريط السورة والجزء المتوازن</div>
+                    </button>
                   </div>
                 </div>
 
@@ -720,66 +761,17 @@ export const QuranSettingsModal: React.FC = () => {
               </motion.div>
             )}
 
-            {/* TAB 4: SYNC & OFFLINE */}
+            {/* TAB 4: OFFLINE CACHE & BACKUP */}
             {activeTab === 'sync' && (
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-3.5">
-                {/* Cloud Sync */}
-                <div className="bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/40 p-3 rounded-xl space-y-2.5 text-right">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Cloud size={18} className="text-emerald-600 dark:text-emerald-400" />
-                      <div>
-                        <h4 className="font-bold text-xs text-gray-900 dark:text-white">المزامنة السحابية (Supabase)</h4>
-                        <p className="text-[10px] text-gray-400">حفظ محفوظاتك وعلاماتك المرجعية عبر الأجهزة</p>
-                      </div>
-                    </div>
-                    {isLoggedIn && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 bg-emerald-100 text-emerald-700 rounded-md">
-                        {userProfile?.email || 'متصل'}
-                      </span>
-                    )}
-                  </div>
-
-                  {isLoggedIn ? (
-                    <div className="flex gap-2 pt-1">
-                      <button
-                        onClick={handlePushSync}
-                        disabled={syncLoading}
-                        className="flex-1 py-1.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs rounded-lg transition-all flex items-center justify-center gap-1"
-                      >
-                        {syncLoading ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-                        <span>رفع البيانات</span>
-                      </button>
-                      <button
-                        onClick={handlePullSync}
-                        disabled={syncLoading}
-                        className="flex-1 py-1.5 px-3 bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 border border-gray-200 dark:border-gray-700 font-bold text-xs rounded-lg transition-all flex items-center justify-center gap-1"
-                      >
-                        {syncLoading ? <Loader2 size={12} className="animate-spin" /> : <Database size={12} />}
-                        <span>سحب البيانات</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 p-2 rounded-lg border border-amber-200/60">
-                      تنبيه: أنت في وضع الزائر. سجل الدخول من القائمة الجانبية لتفعيل المزامنة بين أجهزتك.
-                    </p>
-                  )}
-
-                  {syncMessage && (
-                    <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                      {syncMessage.text}
-                    </div>
-                  )}
-                </div>
-
                 {/* Offline Cache */}
                 <div className="bg-blue-50/60 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/40 p-3 rounded-xl space-y-2.5 text-right">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <ArrowDownToLine size={18} className="text-blue-600 dark:text-blue-400" />
                       <div>
-                        <h4 className="font-bold text-xs text-gray-900 dark:text-white">تحميل المصحف الشريف والتفاسير كاملة (أوفلاين)</h4>
-                        <p className="text-[10px] text-gray-400">تحميل القرآن كاملاً (604 صفحة و114 سورة) مع أمهات التفاسير (الميسر، القرطبي، البغوي، الوسيط، الجلالين، ابن عباس، ابن كثير، السعدي) للعمل بدون إنترنت 100%</p>
+                        <h4 className="font-bold text-xs text-gray-900 dark:text-white">المصحف المدمج وتحميل التفاسير أوفلاين</h4>
+                        <p className="text-[10px] text-gray-400">نص المصحف الشريف كاملاً (604 صفحة و114 سورة) مدمج ويعمل بدون إنترنت تلقائياً، وهذا التحميل يحفظ أمهات التفاسير الثمانية للعمل بدون إنترنت 100%</p>
                       </div>
                     </div>
                     <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${textCacheStatus.isCached ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
@@ -804,7 +796,7 @@ export const QuranSettingsModal: React.FC = () => {
                         className="flex-1 py-1.5 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg transition-all flex items-center justify-center gap-1"
                       >
                         <ArrowDownToLine size={12} />
-                        <span>تحميل المصحف أوفلاين</span>
+                        <span>تحميل التفاسير أوفلاين</span>
                       </button>
                       {textCacheStatus.count > 0 && (
                         <button

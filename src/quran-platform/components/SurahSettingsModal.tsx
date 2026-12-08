@@ -9,10 +9,11 @@ import {
 import { useQuranContext } from '../store/QuranContext';
 import { getSurahMetaData, SurahMetaDetails } from '../data/surahMetaData';
 import { QuranDataService } from '../services/QuranDataService';
-import { AudioCacheService, FullSurahDownloadProgress, FullSurahOfflineStatus } from '../services/audioCacheService';
+import { AudioCacheService, FullSurahDownloadProgress, FullSurahOfflineStatus, PartialSurahDownloadMeta } from '../services/audioCacheService';
 import { QURAN_RECITERS, normalizeReciterId, isSurahAvailableForReciter } from '../../utils/quranAudio';
 import { DownloadManager } from '../../services/DownloadManager';
 import { getCleanSurahName } from './AyahMarker';
+import { SURAH_START_PAGES } from '../data/surahsData';
 
 export type SurahTab = 'info' | 'audio' | 'tafsir' | 'memorize' | 'ayahs';
 
@@ -25,6 +26,7 @@ export const SurahSettingsModal: React.FC = () => {
     setCurrentAyah,
     setSurahAndAyah,
     setCurrentView,
+    openReaderAt,
     reciter,
     setReciter,
     isAudioPlaying,
@@ -55,6 +57,7 @@ export const SurahSettingsModal: React.FC = () => {
     isDownloaded: false,
     sizeBytes: 0
   });
+  const [partialStatus, setPartialStatus] = useState<PartialSurahDownloadMeta | null>(null);
   const [fullSurahProgress, setFullSurahProgress] = useState<FullSurahDownloadProgress | null>(null);
 
   // Check and load Surah data
@@ -69,31 +72,61 @@ export const SurahSettingsModal: React.FC = () => {
     }
   }, [showSurahSettingsModal, surahSettingsNumber]);
 
-  // Check offline audio status whenever surah or reciter changes
+  // Check offline audio & partial resumable status whenever surah or reciter changes
   useEffect(() => {
     let isMounted = true;
-    const checkAudioStatus = async () => {
+    const syncStatus = async () => {
       if (showSurahSettingsModal && surahSettingsNumber) {
-        const fullStatus = await AudioCacheService.getFullSurahOfflineStatus(reciter, surahSettingsNumber);
-        if (isMounted) {
-          setFullSurahOfflineStatus(fullStatus);
+        const [fullStatus, partial] = await Promise.all([
+          AudioCacheService.getFullSurahOfflineStatus(reciter, surahSettingsNumber),
+          AudioCacheService.getPartialDownloadStatus(reciter, surahSettingsNumber)
+        ]);
+        if (!isMounted) return;
+        setFullSurahOfflineStatus(fullStatus);
+        setPartialStatus(fullStatus.isDownloaded ? null : partial);
+
+        const taskId = `quran-full-surah-${surahSettingsNumber}-${reciter}`;
+        const activeTask = DownloadManager.getTask(taskId);
+        if (activeTask && activeTask.status !== 'completed') {
+          const loaded = activeTask.loadedBytes ?? partial?.loadedBytes ?? 0;
+          const total = activeTask.totalBytes ?? partial?.totalBytes ?? 0;
+          setFullSurahProgress({
+            loadedBytes: loaded,
+            totalBytes: total,
+            percentage: activeTask.progress || 0,
+            status: activeTask.status === 'downloading' ? 'downloading' : activeTask.status === 'error' ? 'error' : 'paused',
+            error: activeTask.errorMsg
+          });
+        } else {
+          setFullSurahProgress(null);
         }
       }
     };
-    checkAudioStatus();
+    syncStatus();
 
     const handleFullSurahCacheEvent = () => {
-      if (showSurahSettingsModal && surahSettingsNumber) {
-        AudioCacheService.getFullSurahOfflineStatus(reciter, surahSettingsNumber).then((s) => {
-          if (isMounted) setFullSurahOfflineStatus(s);
-        });
+      syncStatus();
+    };
+    const handleTaskProgressEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (!isMounted || !showSurahSettingsModal || !surahSettingsNumber) return;
+      if (detail?.surahNumber === surahSettingsNumber && normalizeReciterId(detail?.reciterId) === normalizeReciterId(reciter)) {
+        if (detail.progress) {
+          setFullSurahProgress(detail.progress);
+          if (detail.progress.status === 'completed') {
+            syncStatus();
+          }
+        }
       }
     };
+
     window.addEventListener('quran_full_surah_cache_changed', handleFullSurahCacheEvent);
+    window.addEventListener('quran_download_task_progress', handleTaskProgressEvent);
 
     return () => {
       isMounted = false;
       window.removeEventListener('quran_full_surah_cache_changed', handleFullSurahCacheEvent);
+      window.removeEventListener('quran_download_task_progress', handleTaskProgressEvent);
     };
   }, [showSurahSettingsModal, surahSettingsNumber, reciter]);
 
@@ -158,38 +191,80 @@ export const SurahSettingsModal: React.FC = () => {
       return;
     }
     const taskId = `quran-full-surah-${surahNum}-${reciter}`;
+    const initialPct = partialStatus && partialStatus.totalBytes > 0
+      ? Math.min(99, Math.round((partialStatus.loadedBytes / partialStatus.totalBytes) * 100))
+      : 0;
     DownloadManager.addTask({
       id: taskId,
       title: `ملف سورة ${cleanName} الكامل - ${currentReciterObj.name}`,
       type: 'quran-full-surah',
       payload: { surahNumber: surahNum, reciterId: reciter },
       totalItems: 100,
+      initialProgress: initialPct,
+      loadedBytes: partialStatus?.loadedBytes || 0,
+      totalBytes: partialStatus?.totalBytes || 0,
       execute: async (task, signal) => {
-        await AudioCacheService.downloadFullSurahFile(
+        const ok = await AudioCacheService.downloadFullSurahFile(
           surahNum,
           reciter,
           (prog) => {
-            DownloadManager.updateProgress(task.id, prog.percentage, 100, prog.percentage);
+            DownloadManager.updateProgress(task.id, prog.percentage, 100, prog.percentage, prog.loadedBytes, prog.totalBytes);
             setFullSurahProgress(prog);
-            if (prog.status === 'completed' || prog.status === 'error') {
+            if (prog.status === 'paused' && !signal.aborted) {
+              DownloadManager.pauseTask(task.id, prog.error || 'انقطع الاتصال — محفوظ للمواصلة', false);
+              AudioCacheService.getPartialDownloadStatus(reciter, surahNum).then(setPartialStatus);
+            } else if (prog.status === 'completed') {
               AudioCacheService.getFullSurahOfflineStatus(reciter, surahNum).then(setFullSurahOfflineStatus);
-              setTimeout(() => setFullSurahProgress(null), 4000);
+              setPartialStatus(null);
+              setTimeout(() => setFullSurahProgress(null), 3500);
+            } else if (prog.status === 'error') {
+              AudioCacheService.getPartialDownloadStatus(reciter, surahNum).then(setPartialStatus);
             }
           },
           signal
         );
+        if (!ok && !signal.aborted) {
+          const latestPartial = await AudioCacheService.getPartialDownloadStatus(reciter, surahNum);
+          if (latestPartial && latestPartial.loadedBytes > 0) {
+            setPartialStatus(latestPartial);
+            DownloadManager.pauseTask(task.id, 'توقف مؤقت — اضغط للمواصلة من حيث توقف', false);
+            return;
+          }
+          throw new Error('تعذر إكمال التحميل');
+        }
       }
     });
   };
 
-  const handleCancelFullSurahDownload = () => {
-    DownloadManager.cancelTask(`quran-full-surah-${surahNum}-${reciter}`);
+  const handlePauseFullSurahDownload = () => {
+    const taskId = `quran-full-surah-${surahNum}-${reciter}`;
+    DownloadManager.pauseTask(taskId, 'متوقف مؤقتاً — تم حفظ التقدم', true);
+    AudioCacheService.getPartialDownloadStatus(reciter, surahNum).then((p) => {
+      setPartialStatus(p);
+      if (p && p.loadedBytes > 0) {
+        const pct = p.totalBytes > 0 ? Math.min(99, Math.round((p.loadedBytes / p.totalBytes) * 100)) : 0;
+        setFullSurahProgress({
+          loadedBytes: p.loadedBytes,
+          totalBytes: p.totalBytes,
+          percentage: pct,
+          status: 'paused',
+          error: 'تم إيقاف التحميل مؤقتاً مع حفظ ما تم تحميله'
+        });
+      }
+    });
+  };
+
+  const handleDeletePartialDownload = async () => {
+    DownloadManager.cancelTask(`quran-full-surah-${surahNum}-${reciter}`, true);
+    await AudioCacheService.deletePartialDownload(reciter, surahNum);
+    setPartialStatus(null);
     setFullSurahProgress(null);
   };
 
   const handleDeleteFullSurahOffline = async () => {
     await AudioCacheService.deleteFullSurahOffline(reciter, surahNum);
     setFullSurahOfflineStatus({ isDownloaded: false, sizeBytes: 0 });
+    setPartialStatus(null);
   };
 
   const handleJumpToAyah = (ayahNum: number) => {
@@ -389,8 +464,7 @@ export const SurahSettingsModal: React.FC = () => {
 
                   <button
                     onClick={() => {
-                      setCurrentSurah(surahNum);
-                      setCurrentView('reader');
+                      openReaderAt(surahNum, 1, SURAH_START_PAGES[surahNum - 1] || 1);
                       setShowSurahSettingsModal(false);
                     }}
                     className="shrink-0 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-bold text-white flex items-center gap-1.5 transition-all cursor-pointer"
@@ -630,35 +704,67 @@ export const SurahSettingsModal: React.FC = () => {
                   </div>
 
                   {fullSurahProgress ? (
-                    <div className="space-y-1.5 pt-0.5">
+                    <div className="space-y-2 pt-0.5">
                       <div className="flex items-center justify-between text-xs font-bold text-emerald-700 dark:text-emerald-300">
                         <span className="flex items-center gap-1.5">
-                          <Loader2 size={13} className="animate-spin" />
-                          <span>
+                          {fullSurahProgress.status === 'downloading' ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : fullSurahProgress.status === 'paused' ? (
+                            <Pause size={13} className="text-amber-600" />
+                          ) : null}
+                          <span className="tabular-nums">
                             {fullSurahProgress.totalBytes > 0
                               ? `${(fullSurahProgress.loadedBytes / (1024 * 1024)).toFixed(1)} / ${(fullSurahProgress.totalBytes / (1024 * 1024)).toFixed(1)} م.ب`
                               : `${(fullSurahProgress.loadedBytes / (1024 * 1024)).toFixed(1)} م.ب`}
                           </span>
                         </span>
-                        <div className="flex items-center gap-2">
-                          <span>{fullSurahProgress.percentage}%</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="tabular-nums">{fullSurahProgress.percentage}%</span>
                           {fullSurahProgress.status === 'downloading' && (
                             <button
                               type="button"
-                              onClick={handleCancelFullSurahDownload}
-                              className="text-[11px] px-2 py-0.5 rounded-lg bg-red-500/10 text-red-600 hover:bg-red-500/20 font-bold cursor-pointer"
+                              onClick={handlePauseFullSurahDownload}
+                              className="text-[11px] px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 font-bold cursor-pointer flex items-center gap-1"
                             >
-                              إلغاء
+                              <Pause size={11} />
+                              <span>إيقاف مؤقت</span>
                             </button>
+                          )}
+                          {(fullSurahProgress.status === 'paused' || fullSurahProgress.status === 'error') && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={handleDownloadFullSurahOffline}
+                                className="text-[11px] px-2.5 py-1 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 font-bold cursor-pointer flex items-center gap-1"
+                              >
+                                <Play size={11} />
+                                <span>مواصلة</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleDeletePartialDownload}
+                                className="p-1 rounded-lg bg-red-500/10 text-red-600 hover:bg-red-500/20 cursor-pointer"
+                                title="حذف الجزء المحفوظ"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </>
                           )}
                         </div>
                       </div>
                       <div className="w-full h-2 rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
                         <div
-                          className="h-full bg-emerald-600 rounded-full transition-all duration-200"
+                          className={`h-full rounded-full transition-all duration-200 ${
+                            fullSurahProgress.status === 'paused' ? 'bg-amber-500' : 'bg-emerald-600'
+                          }`}
                           style={{ width: `${fullSurahProgress.percentage}%` }}
                         />
                       </div>
+                      {fullSurahProgress.status === 'paused' && (
+                        <p className="text-[11px] text-amber-700 dark:text-amber-300 font-bold">
+                          {fullSurahProgress.error || 'متوقف مؤقتاً — تم حفظ الجزء المحمل ويمكنك المواصلة في أي وقت'}
+                        </p>
+                      )}
                       {fullSurahProgress.status === 'completed' && (
                         <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">
                           تم حفظ سورة {cleanName} كاملة بنجاح وتعمل الآن محلياً دون إنترنت!
@@ -673,14 +779,35 @@ export const SurahSettingsModal: React.FC = () => {
                       سورة {cleanName} غير متوفرة حالياً في مصحف القارئ {currentReciterObj.name}. يرجى اختيار سورة من السور المتوفرة له أو تبديل القارئ.
                     </div>
                   ) : !fullSurahOfflineStatus.isDownloaded ? (
-                    <button
-                      type="button"
-                      onClick={handleDownloadFullSurahOffline}
-                      className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-xs cursor-pointer"
-                    >
-                      <Download size={15} />
-                      <span>تحميل سورة {cleanName} كاملة أوفلاين</span>
-                    </button>
+                    partialStatus && partialStatus.loadedBytes > 0 ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleDownloadFullSurahOffline}
+                          className="flex-1 py-2.5 px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-xs cursor-pointer"
+                        >
+                          <Play size={15} />
+                          <span>مواصلة التحميل ({(partialStatus.loadedBytes / (1024 * 1024)).toFixed(1)} م.ب محفوظة)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleDeletePartialDownload}
+                          className="p-2.5 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-950/40 text-red-600 border border-red-200 dark:border-red-900/40 cursor-pointer"
+                          title="حذف الجزء المحفوظ"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleDownloadFullSurahOffline}
+                        className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition-all shadow-xs cursor-pointer"
+                      >
+                        <Download size={15} />
+                        <span>تحميل سورة {cleanName} كاملة أوفلاين</span>
+                      </button>
+                    )
                   ) : (
                     <button
                       type="button"
@@ -927,8 +1054,7 @@ export const SurahSettingsModal: React.FC = () => {
                 <div className="pt-2">
                   <button
                     onClick={() => {
-                      setCurrentSurah(surahNum);
-                      setCurrentView('reader');
+                      openReaderAt(surahNum, 1, SURAH_START_PAGES[surahNum - 1] || 1);
                       setShowSurahSettingsModal(false);
                     }}
                     className="w-full p-3 bg-gray-50 dark:bg-gray-800/80 hover:bg-gray-100 border border-gray-200 dark:border-gray-700 rounded-2xl font-bold text-xs text-gray-800 dark:text-gray-200 flex items-center justify-center gap-2 cursor-pointer"
@@ -975,8 +1101,7 @@ export const SurahSettingsModal: React.FC = () => {
             <button
               onClick={() => {
                 setShowSurahSettingsModal(false);
-                setCurrentSurah(surahNum);
-                setCurrentView('reader');
+                openReaderAt(surahNum, 1, SURAH_START_PAGES[surahNum - 1] || 1);
               }}
               className="w-full sm:w-auto px-5 py-2.5 rounded-2xl bg-[var(--color-primary-dark)] text-white hover:bg-opacity-90 transition-all text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-md cursor-pointer"
             >

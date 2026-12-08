@@ -51,6 +51,9 @@ export class QuranSyncService {
       const notes = localStorage.getItem('quran_notes') || '{}';
       const stats = localStorage.getItem('quran_stats') || '{}';
       const plans = localStorage.getItem('quran_memorize_plans') || '{}';
+      const khatmasList = localStorage.getItem('quran_khatmas_list') || '[]';
+      const dailyPlan = localStorage.getItem('quran_khatma_daily_plan') || '';
+      const readerLayout = localStorage.getItem('quran_reader_layout') || 'flexible';
 
       const quranSyncData = {
         bookmarks,
@@ -58,6 +61,9 @@ export class QuranSyncService {
         notes,
         stats,
         plans,
+        khatmasList,
+        dailyPlan,
+        readerLayout,
         syncedAt: new Date().toISOString()
       };
 
@@ -189,6 +195,33 @@ export class QuranSyncService {
         const mergedPlans = { ...localPlans, ...cloudPlans };
         localStorage.setItem('quran_memorize_plans', JSON.stringify(mergedPlans));
       }
+
+      // 6. Khatmas list & daily Wird plan & reader layout sync
+      if (quranSyncData.khatmasList) {
+        const cloudKhatmas = JSON.parse(quranSyncData.khatmasList);
+        if (Array.isArray(cloudKhatmas) && cloudKhatmas.length > 0) {
+          const localKhatmas = JSON.parse(localStorage.getItem('quran_khatmas_list') || '[]');
+          const merged = Array.isArray(localKhatmas) ? [...localKhatmas] : [];
+          cloudKhatmas.forEach((ck: any) => {
+            if (!merged.some((lk: any) => lk.id === ck.id)) {
+              merged.push(ck);
+            }
+          });
+          localStorage.setItem('quran_khatmas_list', JSON.stringify(merged));
+        }
+      }
+
+      if (quranSyncData.dailyPlan) {
+        localStorage.setItem('quran_khatma_daily_plan', quranSyncData.dailyPlan);
+      }
+
+      if (quranSyncData.readerLayout === 'printed' || quranSyncData.readerLayout === 'flexible') {
+        localStorage.setItem('quran_reader_layout', quranSyncData.readerLayout);
+      }
+
+      window.dispatchEvent(new CustomEvent('quran_highlights_updated'));
+      window.dispatchEvent(new CustomEvent('quran_notes_updated'));
+      window.dispatchEvent(new CustomEvent('quran_wird_updated'));
 
       return { success: true, dataMerged: true };
     } catch (e) {

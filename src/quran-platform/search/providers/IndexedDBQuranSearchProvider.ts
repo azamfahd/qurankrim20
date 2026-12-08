@@ -19,9 +19,15 @@ import {
 import { ArabicNormalizer } from '../utils/ArabicNormalizer';
 import { QuranDataService } from '../../services/QuranDataService';
 import { getCleanSurahName } from '../../components/AyahMarker';
+import {
+  SURAH_START_PAGES,
+  JUZ_START_PAGES,
+  HIZB_START_PAGES,
+  RUB_START_PAGES
+} from '../../data/surahsData';
 
 const DB_NAME = 'quran_search_db_v1';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export class IndexedDBQuranSearchProvider implements IQuranSearchProvider {
   private db: IDBDatabase | null = null;
@@ -55,7 +61,9 @@ export class IndexedDBQuranSearchProvider implements IQuranSearchProvider {
       };
 
       request.onupgradeneeded = (e: IDBVersionChangeEvent) => {
-        const db = (e.target as IDBOpenDBRequest).result;
+        const req = e.target as IDBOpenDBRequest;
+        const db = req.result;
+        const upgradeTx = req.transaction;
 
         // 1. Surahs Store
         if (!db.objectStoreNames.contains('surahs')) {
@@ -77,26 +85,41 @@ export class IndexedDBQuranSearchProvider implements IQuranSearchProvider {
         // 3. Pages Store
         if (!db.objectStoreNames.contains('pages')) {
           db.createObjectStore('pages', { keyPath: 'pageNumber' });
+        } else if (e.oldVersion < 2 && upgradeTx) {
+          upgradeTx.objectStore('pages').clear();
         }
 
         // 4. Juzs Store
         if (!db.objectStoreNames.contains('juzs')) {
           db.createObjectStore('juzs', { keyPath: 'juzNumber' });
+        } else if (e.oldVersion < 2 && upgradeTx) {
+          upgradeTx.objectStore('juzs').clear();
         }
 
         // 5. Hizbs Store
         if (!db.objectStoreNames.contains('hizbs')) {
           db.createObjectStore('hizbs', { keyPath: 'hizbNumber' });
+        } else if (e.oldVersion < 2 && upgradeTx) {
+          upgradeTx.objectStore('hizbs').clear();
         }
 
         // 6. Rubs Store
         if (!db.objectStoreNames.contains('rubs')) {
           db.createObjectStore('rubs', { keyPath: 'rubNumber' });
+        } else if (e.oldVersion < 2 && upgradeTx) {
+          upgradeTx.objectStore('rubs').clear();
         }
 
         // 7. Search Cache Store
         if (!db.objectStoreNames.contains('cache')) {
           db.createObjectStore('cache', { keyPath: 'key' });
+        } else if (e.oldVersion < 2 && upgradeTx) {
+          upgradeTx.objectStore('cache').clear();
+        }
+
+        // Force re-seed of surahs/meta stores after upgrade
+        if (e.oldVersion < 2 && upgradeTx && db.objectStoreNames.contains('surahs')) {
+          upgradeTx.objectStore('surahs').clear();
         }
       };
 
@@ -144,21 +167,6 @@ export class IndexedDBQuranSearchProvider implements IQuranSearchProvider {
       const hizbStore = tx.objectStore('hizbs');
       const rubStore = tx.objectStore('rubs');
 
-      const SURAH_START_PAGES = [
-        1, 2, 50, 77, 106, 128, 151, 177, 187, 208,
-        221, 235, 249, 255, 262, 267, 282, 293, 305, 312,
-        322, 332, 342, 350, 359, 367, 377, 385, 396, 404,
-        411, 415, 418, 428, 434, 440, 446, 453, 458, 467,
-        477, 483, 489, 496, 499, 502, 507, 511, 515, 518,
-        520, 523, 526, 528, 531, 534, 537, 542, 545, 549,
-        551, 553, 554, 556, 558, 560, 562, 564, 566, 568,
-        570, 572, 574, 575, 577, 578, 580, 582, 583, 585,
-        586, 587, 587, 589, 590, 591, 591, 592, 593, 594,
-        595, 595, 596, 596, 597, 597, 598, 598, 599, 600,
-        600, 600, 601, 601, 601, 602, 602, 602, 603, 603,
-        603, 604, 604, 604
-      ];
-
       const surahResults: SurahSearchResult[] = [];
 
       for (const s of surahsData) {
@@ -187,17 +195,25 @@ export class IndexedDBQuranSearchProvider implements IQuranSearchProvider {
         const surahNum = surahIdx !== -1 ? surahIdx + 1 : 1;
         const surahObj = surahsData.find((s: any) => s.number === surahNum);
 
+        let juzNum = 1;
+        for (let k = JUZ_START_PAGES.length - 1; k >= 0; k--) {
+          if (p >= JUZ_START_PAGES[k]) {
+            juzNum = k + 1;
+            break;
+          }
+        }
+
         pageStore.put({
           pageNumber: p,
           startSurahName: surahObj ? surahObj.name : `سورة ${surahNum}`,
           startAyahNumber: 1,
-          juzNumber: Math.min(30, Math.ceil(p / 20.2))
+          juzNumber: juzNum
         } as PageSearchResult);
       }
 
-      // Populate 30 Juz metadata
+      // Populate 30 Juz metadata (Exact Medina Mushaf pages)
       for (let j = 1; j <= 30; j++) {
-        const startPage = Math.min(604, Math.max(1, Math.round((j - 1) * 20.1 + 1)));
+        const startPage = JUZ_START_PAGES[j - 1] || 1;
         const surahIdx = SURAH_START_PAGES.findIndex((sp, idx) => {
           const nextSp = SURAH_START_PAGES[idx + 1] || 605;
           return startPage >= sp && startPage < nextSp;
@@ -213,9 +229,9 @@ export class IndexedDBQuranSearchProvider implements IQuranSearchProvider {
         } as JuzSearchResult);
       }
 
-      // Populate 60 Hizbs metadata
+      // Populate 60 Hizbs metadata (Exact Medina Mushaf pages)
       for (let h = 1; h <= 60; h++) {
-        const startPage = Math.min(604, Math.max(1, Math.round((h - 1) * 10.05 + 1)));
+        const startPage = HIZB_START_PAGES[h - 1] || 1;
         const surahIdx = SURAH_START_PAGES.findIndex((sp, idx) => {
           const nextSp = SURAH_START_PAGES[idx + 1] || 605;
           return startPage >= sp && startPage < nextSp;
@@ -231,9 +247,9 @@ export class IndexedDBQuranSearchProvider implements IQuranSearchProvider {
         } as HizbSearchResult);
       }
 
-      // Populate 240 Rubs metadata
+      // Populate 240 Rubs metadata (Exact Medina Mushaf pages)
       for (let r = 1; r <= 240; r++) {
-        const startPage = Math.min(604, Math.max(1, Math.round((r - 1) * 2.51 + 1)));
+        const startPage = RUB_START_PAGES[r - 1] || 1;
         const surahIdx = SURAH_START_PAGES.findIndex((sp, idx) => {
           const nextSp = SURAH_START_PAGES[idx + 1] || 605;
           return startPage >= sp && startPage < nextSp;
@@ -375,20 +391,17 @@ export class IndexedDBQuranSearchProvider implements IQuranSearchProvider {
   private async populateAyahsFromCacheService(): Promise<AyahSearchResult[]> {
     const ayahsList: AyahSearchResult[] = [];
     try {
-      // Fetch surahs list to iterate
-      const surahsData = await QuranDataService.getSurahsList();
-      if (!surahsData) return [];
+      const allSurahs = await QuranDataService.getAllSurahsWithAyahs();
+      if (!allSurahs || allSurahs.length === 0) return [];
 
       let overallAyahCount = 1;
 
-      // Seed first 10 popular surahs or cached surahs for fast initialization
-      for (const s of surahsData) {
-        const surahObj = await QuranDataService.getSurah(s.number);
+      for (const surahObj of allSurahs) {
         if (surahObj && surahObj.ayahs) {
           for (const a of surahObj.ayahs) {
             const item: AyahSearchResult = {
-              surahNumber: s.number,
-              surahName: s.name,
+              surahNumber: surahObj.number,
+              surahName: surahObj.name,
               ayahNumberInSurah: a.numberInSurah,
               ayahNumberInQuran: a.number || overallAyahCount,
               text: a.text,

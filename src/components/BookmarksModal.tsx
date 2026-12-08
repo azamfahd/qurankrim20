@@ -16,6 +16,19 @@ interface BookmarksModalProps {
   onOpenQuran?: (surah?: number, ayah?: number, view?: any) => void;
 }
 
+const getStoredSettingsReciter = (): string => {
+  try {
+    const direct = localStorage.getItem('anis_settings_reciter');
+    if (direct) return direct;
+    const savedSettings = localStorage.getItem('anis_settings');
+    if (savedSettings) {
+      const parsed = JSON.parse(savedSettings);
+      if (parsed?.reciter) return parsed.reciter;
+    }
+  } catch {}
+  return 'ar.faresabbad';
+};
+
 export const BookmarksModal: React.FC<BookmarksModalProps> = ({ 
   isOpen, 
   onClose, 
@@ -29,7 +42,7 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
   const [playingId, setPlayingId] = React.useState<string | null>(null);
   const segmentHandleRef = React.useRef<AyahSegmentPlaybackHandle | null>(null);
   const [currentReciter, setCurrentReciter] = React.useState<string>(() => {
-    return reciter || localStorage.getItem('quran_reciter') || 'ar.faresabbad';
+    return reciter || getStoredSettingsReciter();
   });
 
   React.useEffect(() => {
@@ -37,15 +50,26 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
   }, [reciter]);
 
   React.useEffect(() => {
-    const handleReciterChange = (e: any) => {
-      const incoming = e?.detail || localStorage.getItem('quran_reciter');
+    const handleSettingsReciterChange = (e: Event) => {
+      const customEvent = e as CustomEvent<string>;
+      const incoming = customEvent?.detail || getStoredSettingsReciter();
       if (incoming) setCurrentReciter(incoming);
     };
-    window.addEventListener('quran_reciter_changed', handleReciterChange);
-    window.addEventListener('storage', handleReciterChange);
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === 'anis_settings_reciter' && e.newValue) {
+        setCurrentReciter(e.newValue);
+      } else if (e.key === 'anis_settings' && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (parsed?.reciter) setCurrentReciter(parsed.reciter);
+        } catch {}
+      }
+    };
+    window.addEventListener('anis_settings_reciter_changed', handleSettingsReciterChange);
+    window.addEventListener('storage', handleStorageChange);
     return () => {
-      window.removeEventListener('quran_reciter_changed', handleReciterChange);
-      window.removeEventListener('storage', handleReciterChange);
+      window.removeEventListener('anis_settings_reciter_changed', handleSettingsReciterChange);
+      window.removeEventListener('storage', handleStorageChange);
     };
   }, []);
 

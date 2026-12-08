@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 
 // Helper to clean "سُورَةُ" or "سورة" from a name to prevent "سورة سورة" duplication
 export const getCleanSurahName = (name: string): string => {
@@ -74,7 +74,7 @@ interface AyahMarkerProps {
   style?: React.CSSProperties;
 }
 
-export const AyahMarker: React.FC<AyahMarkerProps> = ({
+export const AyahMarker: React.FC<AyahMarkerProps> = React.memo(({
   ayahNumber,
   themeId,
   isPlaying,
@@ -83,6 +83,9 @@ export const AyahMarker: React.FC<AyahMarkerProps> = ({
   onClick,
   style,
 }) => {
+  const uid = useId().replace(/:/g, '');
+  const goldMetallicId = `goldMetallic_${uid}`;
+  const goldActiveId = `goldActive_${uid}`;
   // Determine dynamic sizes and classes
   const numStr = toArabicNumerals(ayahNumber);
   // Dynamically adjust font-size of the numeral inside the SVG based on digit count
@@ -330,7 +333,7 @@ export const AyahMarker: React.FC<AyahMarkerProps> = ({
         <svg viewBox="0 0 100 100" className="w-full h-full transition-transform group-hover:rotate-30 duration-700">
           <defs>
             {/* Real radiant gold gradient */}
-            <linearGradient id="goldMetallic" x1="0%" y1="0%" x2="100%" y2="100%">
+            <linearGradient id={goldMetallicId} x1="0%" y1="0%" x2="100%" y2="100%">
               <stop offset="0%" stopColor="#fef3c7" />
               <stop offset="30%" stopColor="#d97706" />
               <stop offset="50%" stopColor="#fbbf24" />
@@ -338,7 +341,7 @@ export const AyahMarker: React.FC<AyahMarkerProps> = ({
               <stop offset="100%" stopColor="#fbbf24" />
             </linearGradient>
             
-            <linearGradient id="goldActive" x1="0%" y1="0%" x2="100%" y2="100%">
+            <linearGradient id={goldActiveId} x1="0%" y1="0%" x2="100%" y2="100%">
               <stop offset="0%" stopColor="#ffffff" />
               <stop offset="25%" stopColor="#fbbf24" />
               <stop offset="50%" stopColor="#ea580c" />
@@ -355,7 +358,7 @@ export const AyahMarker: React.FC<AyahMarkerProps> = ({
             height="62"
             rx="3"
             fill="none"
-            stroke="url(#goldMetallic)"
+            stroke={`url(#${goldMetallicId})`}
             strokeWidth="3.5"
             transform="rotate(0, 50, 50)"
           />
@@ -366,7 +369,7 @@ export const AyahMarker: React.FC<AyahMarkerProps> = ({
             height="62"
             rx="3"
             fill="none"
-            stroke="url(#goldMetallic)"
+            stroke={`url(#${goldMetallicId})`}
             strokeWidth="3.5"
             transform="rotate(30, 50, 50)"
           />
@@ -377,16 +380,16 @@ export const AyahMarker: React.FC<AyahMarkerProps> = ({
             height="62"
             rx="3"
             fill="none"
-            stroke="url(#goldMetallic)"
+            stroke={`url(#${goldMetallicId})`}
             strokeWidth="3.5"
             transform="rotate(60, 50, 50)"
           />
 
           {/* Ornate corner floral buds */}
-          <circle cx="50" cy="11" r="3.5" fill="url(#goldMetallic)" />
-          <circle cx="50" cy="89" r="3.5" fill="url(#goldMetallic)" />
-          <circle cx="11" cy="50" r="3.5" fill="url(#goldMetallic)" />
-          <circle cx="89" cy="50" r="3.5" fill="url(#goldMetallic)" />
+          <circle cx="50" cy="11" r="3.5" fill={`url(#${goldMetallicId})`} />
+          <circle cx="50" cy="89" r="3.5" fill={`url(#${goldMetallicId})`} />
+          <circle cx="11" cy="50" r="3.5" fill={`url(#${goldMetallicId})`} />
+          <circle cx="89" cy="50" r="3.5" fill={`url(#${goldMetallicId})`} />
 
           {/* Double inner circle borders */}
           <circle
@@ -394,7 +397,7 @@ export const AyahMarker: React.FC<AyahMarkerProps> = ({
             cy="50"
             r="28"
             fill={isPlaying ? 'rgba(251, 191, 36, 0.15)' : '#fffdfa'}
-            stroke={isPlaying ? 'url(#goldActive)' : 'url(#goldMetallic)'}
+            stroke={isPlaying ? `url(#${goldActiveId})` : `url(#${goldMetallicId})`}
             strokeWidth="2"
           />
           <circle
@@ -557,4 +560,4 @@ export const AyahMarker: React.FC<AyahMarkerProps> = ({
       ﴿{numStr}﴾
     </span>
   );
-};
+});

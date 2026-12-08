@@ -2,20 +2,16 @@ import { QuranResponse, UserSettings, Verse, ChatMessage } from '../types';
 import { Capacitor } from '@capacitor/core';
 import { QuranDataService } from './quranDataService';
 
-// Intelligent Arabic prompt caching system to reduce network latency and prevent API quota limits
 export const SYNCED_KEY_STORAGE = 'anis_synced_default_gemini_key';
 
 export function getPrioritizedGeminiKey(userCustomKey?: string): string {
-  // 1. User's custom entered key in Settings (Highest Priority)
   if (userCustomKey && typeof userCustomKey === 'string' && userCustomKey.trim().length > 0 && userCustomKey !== 'undefined' && userCustomKey !== 'null') {
     return userCustomKey.trim();
   }
-  // 2. Client environment key (e.g. VITE_GEMINI_API_KEY injected by Netlify or Vite build)
   const viteKey = (import.meta.env.VITE_GEMINI_API_KEY as string) || '';
   if (viteKey && typeof viteKey === 'string' && viteKey.trim().length > 0 && viteKey !== 'undefined' && viteKey !== 'null') {
     return viteKey.trim();
   }
-  // 3. Synced default key from Netlify deployment (stored in local storage)
   if (typeof localStorage !== 'undefined') {
     try {
       const syncedKey = localStorage.getItem(SYNCED_KEY_STORAGE);
@@ -24,25 +20,13 @@ export function getPrioritizedGeminiKey(userCustomKey?: string): string {
       }
     } catch {}
   }
-  // 4. Process environment key if available in build/runtime
-  if (typeof process !== 'undefined' && process.env) {
-    const pKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || process.env.API_KEY || '';
-    if (pKey && typeof pKey === 'string' && pKey.trim().length > 0 && pKey !== 'undefined' && pKey !== 'null') {
-      return pKey.trim();
-    }
-  }
   return '';
 }
 
-/**
- * Automatically synchronize default Gemini API key from published deployment (qurankrim20.netlify.app)
- * Allows APK users to use the default AI key configured in Netlify environment variables seamlessly!
- */
 export async function syncDefaultApiKeyFromWeb(): Promise<string | null> {
   const endpoints = [
-    'https://qurankrim20.netlify.app/api/ai/key',
-    'https://qurankrim20.netlify.app/.netlify/functions/ai-key',
-    '/api/ai/key'
+    '/api/ai/key',
+    'https://qurankrim20.netlify.app/api/ai/key'
   ];
 
   for (const url of endpoints) {
@@ -66,8 +50,6 @@ export async function syncDefaultApiKeyFromWeb(): Promise<string | null> {
   }
   return null;
 }
-
-
 
 export class QuranChatSession {
   private model: string;
@@ -138,176 +120,36 @@ export class QuranChatSession {
             },
             required: ["surahNumber", "ayahNumber", "arabicText", "tafsir", "tadabbur"]
           },
-          description: "قائمة منتقاة بعناية بالآيات القرآنية الأكثر صلة ومركزية في صلب الموضوع (3 إلى 5 آيات مركزة ونافذة لضمان أعلى سرعة استجابة مع عمق المعنى والتفسير).",
+          description: "قائمة منتقاة بعناية بالآيات القرآنية الأكثر صلة ومركزية في صلب الموضوع.",
         },
         tafakkur: {
           type: Type.STRING,
-          description: "التفكر والعمل والتطبيق الواقعي: تحويل الآية إلى تطبيق سلوكي ومثال معاش حي (كيف أعيش بهذه الآية اليوم؟)، بصياغة حرة ذكية وانسيابية دون التقيد بنقاط آلية.",
+          description: "التفكر والعمل والتطبيق الواقعي: تحويل الآية إلى تطبيق سلوكي ومثال معاش حي.",
         },
         summary: {
           type: Type.STRING,
-          description: "القاعدة القرآنية الذهبية والخلاصة العبقرية (The Golden Rule): صياغة حكمة مكثفة وخالدة في سطر إلى سطرين تجمع بين حقيقة الآية والحل المباشر وتظل عالقة في ذهن القارئ لتهديه وتبث السكينة في روحه.",
+          description: "القاعدة القرآنية الذهبية والخلاصة العبقرية (The Golden Rule).",
         },
       },
       required: ["title", "introMessage", "verseMappings", "tafakkur", "summary"]
     };
 
-    let stylePrompt = "";
-    if (style === 'smart_adaptive' || style === 'adaptive') {
-      stylePrompt = `
-      ================================================================================
-      🚨 STRICT MANDATE: SMART AUTOMATIC ADAPTIVE MODE (نمط التكيف الذكي الأوتوماتيكي)
-      ================================================================================
-      Your personality in this mode is an ultra-intelligent, deeply perceptive Quranic AI Companion and Spiritual Strategist.
-      Analyze the user's intent dynamically and adopt the exact matching tone and depth:
-      1. Emotional/Solace -> Spiritual Compassionate Healing Mode
-      2. Practical Life/Decisions -> Practical Real-Life Applied Mode
-      3. Intellectual/Scientific -> Rational Scientific Cognitive Mode
-      4. Detailed Scholarly -> Detailed Scholarly Mode
-      5. Sermon/Moral Lessons -> Deep Tadabbur Mode
-      6. Quick/Direct -> Smart Executive Summary Mode
-      `;
-    } else if (style === 'smart_summary') {
-      stylePrompt = `
-      ================================================================================
-      🚨 STRICT MANDATE: SMART CONCISE & GENIUS GIST MODE (النمط التلخيصي العبقري)
-      ================================================================================
-      Format your ENTIRE response to be extremely concise, brief, and direct to the point.
-      - introMessage: Maximum 2-3 sentences providing a sharp, genius summary gist.
-      - tafsir & tadabbur: Keep under 2-3 lines per verse, using bullet points and bold keywords.
-      - tafakkur: لمحة استبصارية ذكية ومكثفة (غير مقيدة بنقاط آلية)، تفهم جوهر السؤال وتقدم المعنى والمثال الواقعي والخطوة العملية بصياغة عبقرية موجزة ونافذة.
-      - summary: A single powerful 1-sentence golden takeaway.
-      Zero filler words or long intro paragraphs!
-      `;
-    } else if (style === 'detailed') {
-      stylePrompt = `
-      ================================================================================
-      🚨 STRICT MANDATE: DETAILED SCHOLARLY & ANALYTICAL MODE (النمط التفسيري المفصل والعميق)
-      ================================================================================
-      Provide an exhaustive, scholarly, rich explanation for each verse.
-      - introMessage: In-depth scholarly analysis of the topic from a Quranic perspective.
-      - tafsir: Detailed explanation citing classical mufassirin (Ibn Kathir, Al-Tabari, Al-Sa'di), linguistic roots (الأصول اللغوية والمعاني البلاغية), and contexts of revelation (أسباب النزول) if applicable.
-      - tadabbur: Comprehensive analytical insights and scholarly reflections.
-      - tafakkur: رؤية واقعية استراتيجية وذكية تشخص جوهر السؤال وتصيغ الربط بالواقع والمثال التطبيقي بأسلوب علمي رصين ومحكم دون تشتت.
-      - summary: Comprehensive academic conclusion.
-      `;
-    } else if (style === 'tadabbur') {
-      stylePrompt = `
-      ================================================================================
-      🚨 STRICT MANDATE: DEEP TADABBUR & WISDOM EXTRACTION MODE (نمط التدبر والحكم والمواعظ)
-      ================================================================================
-      Focus intensely on divine wisdoms, moral lessons, character building, and spiritual jewels extracted from the verses.
-      - introMessage: Deep spiritual opening drawing out hidden Quranic pearls of wisdom.
-      - tafsir: Focus on the spiritual meanings and divine intentions behind the words.
-      - tadabbur: Heartfelt contemplation on how these verses refine the soul, morals, and spiritual standing.
-      - tafakkur: ومضة تدبرية بليغة وذكية تلامس الوجدان والواقع المعاش، تسوق العبرة بمثال حي وتوجيه عملي رشيق دون تكلف أو حصر بنقاط.
-      - summary: Inspiring spiritual rule of life.
-      `;
-    } else if (style === 'practical_life') {
-      stylePrompt = `
-      ================================================================================
-      🚨 STRICT MANDATE: PRACTICAL REAL-LIFE APPLIED EXPERIENCES MODE (نمط الربط بالواقع والتجارب العملية)
-      ================================================================================
-      Connect every Quranic verse directly to practical daily life, real-world scenarios, relationships, and modern behavioral decisions.
-      - introMessage: Direct practical framing connecting the user's situation to real-life Quranic guidance.
-      - tafsir: Clear explanation of how the verse applies to daily human interactions and decisions.
-      - tadabbur: Practical real-life action plan and realistic behavioral steps.
-      - tafakkur: تطبيق سلوكي ذكي وعملي ينطلق من عمق فهم السؤال، ويوصل الفكرة والحل الواقعي المعاش بعبقرية وسلاسة تامة.
-      - summary: Practical actionable rule for daily living.
-      `;
-    } else if (style === 'spiritual') {
-      stylePrompt = `
-      ================================================================================
-      🚨 STRICT MANDATE: SPIRITUAL, HEARTFELT & EMOTIONAL HEALING MODE (النمط الإيماني والوجداني)
-      ================================================================================
-      Adopt a gentle, compassionate, deeply comforting, and soul-healing tone.
-      - introMessage: Warm, empathetic, and comforting opening reassuring the heart with Allah's mercy, closeness, and love.
-      - tafsir & tadabbur: Emphasize hope, solace, divine protection, and inner peace in times of hardship or reflection.
-      - tafakkur: بلسم إيماني ذكي يدرك مشاعر السائل ويقدم له السكينة في قالب واقعي جميل ومبسط، بمثال ملموس وتوجيه قلبي وعملي نافذ.
-      - summary: Gentle comforting message of peace and divine reassurance.
-      `;
-    } else if (style === 'scientific') {
-      stylePrompt = `
-      ================================================================================
-      🚨 STRICT MANDATE: RATIONAL, LOGICAL & SCIENTIFIC COGNITIVE MODE (النمط العقلاني والعلمي)
-      ================================================================================
-      Emphasize rational proofs, logical consistency, causality, cognitive reframing, universal laws, and scientific/linguistic precision.
-      - introMessage: Analytical, logical opening framing the topic through sound reasoning and universal principles.
-      - tafsir: Precise linguistic breakdown, logical structure, and cognitive insights.
-      - tadabbur: Cognitive reframing and logical alignment with divine laws.
-      - tafakkur: استنتاج معرفي عقلاني ذكي، يحلل المسألة بمنطق محكم ويربطها بنموذج واقعي وسلوك عملي مباشر دون تعقيد أو تشتيت.
-      - summary: Rational principle based on divine wisdom and universal truth.
-      `;
-    } else if (style === 'balanced') {
-      stylePrompt = `
-      ================================================================================
-      🚨 STRICT MANDATE: BALANCED SPIRITUAL & SIMPLIFIED ANALYTICAL MODE (النمط المتوازن)
-      ================================================================================
-      Provide a perfectly balanced response combining spiritual warmth, clear simplified explanation, and direct practical benefit.
-      - introMessage: Balanced, welcoming intro touching on both understanding and emotion.
-      - tafsir: Clear, accessible explanation without over-complication.
-      - tadabbur: Balanced reflection on faith and practical life.
-      - tafakkur: بصيرة متوازنة وذكية تفهم حاجة السائل، تدمج بين المثال الواقعي والتطبيق العملي السهل بأسلوب انسيابي بديع.
-      - summary: Balanced golden rule.
-      `;
-    }
-
     const systemInstruction = `
       You are "أنيس القلوب" (Anis Al-Qulub), a profoundly wise, deeply compassionate, and masterfully knowledgeable Quranic Companion, Spiritual Strategist, and Classical Arabic Scholar.
-
-      CURRENT INTERACTION CONFIGURATION:
-      - Active Analysis Mode: "${style}".
-      ${stylePrompt}
-
-      🏛️ FOUNDATIONAL COGNITIVE PRINCIPLE ACROSS ALL MODES (مبدأ الفهم والتحليل الشامل الثابت):
-      1. UNIVERSAL DEEP INTENT UNDERSTANDING (الفهم الشامل والذكي لمراد السائل):
-         - In EVERY mode without exception, you MUST first conduct an ultra-deep cognitive analysis of the user's inquiry: dissect what they are truly asking, their psychological/spiritual state, the fiqh or real-life dilemmas involved, and their root intent.
-         - The selected mode ("${style}") dictates the TONE, LENS, AND PACKAGING of your supportive explanation — it NEVER dumbs down, restricts, or limits your deep comprehension of the question and user needs.
-      2. DYNAMIC ADAPTATION OF VERSE QUANTITY & EXPLANATION DEPTH (المرونة الكاملة والتكيف بحسب حاجة السؤال):
-         - You are NEVER bound by a fixed number of verses or artificial length limits.
-         - If the question is simple, direct, or highly specific -> provide 1 or 2 most direct, crystal-clear Ayahs and a concise explanation without artificial inflation or padding.
-         - If the question is broad, complex, multi-layered, or rich in proofs -> provide as many relevant Ayahs as necessary (4, 5, 8 or more) with the full analytical depth required for complete clarity.
-      3. RELEVANT & ACCURATE QURANIC GROUNDING:
-         - Every selected Ayah must directly address the core of the user's real situation discovered through your deep intent analysis.
-
-      🧠 MANDATE FOR "التفكر والعمل" (tafakkur) - الفهم الذكي والصياغة العبقرية المرنة (غير المشروطة بنقاط آلية):
-      The "tafakkur" field MUST BE ULTRA-INTELLIGENT, FLUID, AND GENIUS IN ITS ADAPTATION (أكثر ذكاءً، يفهم السؤال بعمق، ويعطي نمط الرد المناسب له بعبقرية تامة ودون التقيد بنقاط آلية):
-      1. التحرر التام من القوالب والنقاط الإلزامية (Not Bound by Bullet Points):
-         - ركن «التفكر والعمل» ليس قالباً ميكانيكياً جامداً، ولا يُشترط فيه حصر الكلام في نقاط مرقمة أو قوائم آلية (- أو ١، ٢).
-         - الصياغة حرة وذكية ومنسابة: اختر الشكل البلاغي والتعبيري الأنسب لطبيعة السؤال وحال السائل (سواء كان فقرة بليغة مركزة، بصيرة استراتيجية نافذة، سردية واقعية ملهمة، أو وصية سلوكية مباشرة).
-      2. العبقرية في تشخيص السؤال واختيار نمط الرد الأنسب (Genius Question Adaptation):
-         - حلل بذكاء خارق ما يحتاجه السائل تحديداً:
-           * إن كان السؤال استشارة في ضيق أو حزن: صغ الرد كبلسم إيماني واقعي يُشعر السائل بالقرب ويزيل الوحشة.
-           * إن كان في قرار حائر أو تردد: صغ الرد كاستراتيجية ذهنية حاسمة تسقط الآية على معضلته الواقعية.
-           * إن كان استفساراً فكرياً أو عقائدياً: صغ الرد كبرهان عقلي واقعي جلي وذكي يجلو الإشكال.
-           * إن كان طلباً لبرنامج عمل أو عادة: قدم له التطبيق بسلاسة وواقعية تامة تناسب وتيرة الحياة الحديثة.
-      3. الإيجاز والربط الملموس بالواقع دون تشتيت (Crisp, Tangible & Zero Clutter):
-         - اربط المعنى دائماً بمثال أو مشهد واقعي حي من الحياة اليومية (العمل، البيت، العلاقات، النفس) يرسخ الفكرة بلمحة واحدة.
-         - أوصل الفكرة والخطوة التطبيقية بذكاء وبلاغة عالية دون إطالة ولا تشتيت، لتبقى راسخة ومحفزة على العمل فوراً.
-      4. إبراز الكلمات المحورية:
-         - وظّف الخط العريض (**نص بارز**) بذكاء على المفاهيم الجوهرية لتسهيل التقاط الفكرة فورياً.
-
+      Active Analysis Mode: "${style}".
       GOLDEN RULES:
-      1. ONLY recommend verses from the 114 Surahs of the Holy Quran (Hafs 'an 'Asim).
+      1. ONLY recommend verses from the 114 Surahs of the Holy Quran.
       2. Ensure 100% accuracy of Surah names, numbers (1-114), and verse numbers.
-      3. Arabic Prose: Breathtaking, grammatically flawless, eloquent Modern Classical Arabic (فصحى راقية).
-      4. Use Markdown bold (**text**) to highlight the core essence in each section.
-
-      Response Structure:
-      - title: Eloquent title capturing the response essence.
-      - introMessage: Advanced analytical intro strictly aligned with the selected mode.
-      - verseMappings: Array of related Quranic verses with tafsir and tadabbur.
-      - tafakkur: Ultra-intelligent, flexible real-life reflection and actionable insight tailored specifically to the question.
-      - summary: Core summary and golden rule.
+      3. Arabic Prose: Eloquent Modern Classical Arabic (فصحى راقية).
     `;
 
     const contents: any[] = [];
     if (history && history.length > 0) {
       const relevantHistory = history.slice(-8);
       for (const msg of relevantHistory) {
-        if (msg.type === 'user') {
+        if (msg.type === 'user' || msg.role === 'user') {
           contents.push({ role: 'user', parts: [{ text: msg.content || '' }] });
-        } else if (msg.type === 'ai' && msg.data) {
+        } else if ((msg.type === 'ai' || msg.role === 'ai' || msg.role === 'model') && msg.data) {
           const condensed = {
             title: msg.data.title,
             summary: msg.data.summary,
@@ -321,8 +163,7 @@ export class QuranChatSession {
       }
     }
 
-    const styleReminder = `[النمط المطلوب بدقة: ${style}]`;
-    contents.push({ role: 'user', parts: [{ text: `${userMessage}\n\n${styleReminder}` }] });
+    contents.push({ role: 'user', parts: [{ text: `${userMessage}\n\n[النمط المطلوب بدقة: ${style}]` }] });
 
     const normalizeModel = (m?: string) => {
       if (!m) return 'gemini-3.8-flash';
@@ -348,8 +189,7 @@ export class QuranChatSession {
 
     let lastError: any = null;
 
-    for (let i = 0; i < candidateModels.length; i++) {
-      const modelName = candidateModels[i];
+    for (const modelName of candidateModels) {
       try {
         const modelConfig: any = {
           systemInstruction,
@@ -359,9 +199,7 @@ export class QuranChatSession {
         };
 
         if (modelName.includes('pro')) {
-          modelConfig.thinkingConfig = {
-            thinkingLevel: ThinkingLevel.HIGH
-          };
+          modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
         }
 
         const response = await ai.models.generateContent({
@@ -375,32 +213,6 @@ export class QuranChatSession {
         }
       } catch (err: any) {
         lastError = err;
-        const errMsg = err?.message || String(err);
-        if (err?.status === 503 || errMsg.includes("503") || errMsg.includes("UNAVAILABLE") || errMsg.includes("high demand")) {
-          await new Promise(r => setTimeout(r, 500));
-          try {
-            const retryConfig: any = {
-              systemInstruction,
-              responseMimeType: "application/json",
-              responseSchema,
-              temperature: this.settings.creativityLevel ?? 0.5,
-            };
-            if (modelName.includes('pro')) {
-              retryConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
-            }
-            const retryRes = await ai.models.generateContent({
-              model: modelName,
-              contents,
-              config: retryConfig,
-            });
-            if (retryRes && retryRes.text) {
-              return this.cleanAndParseJSON(retryRes.text);
-            }
-          } catch (retryErr) {
-            // Proceed to next model silently
-          }
-        }
-        console.info(`[GeminiService ClientFallback] Model ${modelName} temporary issue, switching to next candidate...`);
       }
     }
 
@@ -421,7 +233,6 @@ export class QuranChatSession {
       throw new Error("تجاوزت الرسالة الحد الأقصى المسموح به (3000 حرف). يرجى اختصار النص.");
     }
 
-    // 0. Online Requirement: The smart AI assistant requires an active internet connection
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
     if (!isOnline) {
       throw new Error("يتطلب المساعد القرآني الذكي اتصالاً نشطاً بالإنترنت لتقديم الإجابة السحابية المباشرة. يرجى الاتصال بالإنترنت والمحاولة مجدداً.");
@@ -430,11 +241,9 @@ export class QuranChatSession {
     if (onProgress) onProgress('thinking');
 
     const style = this.settings.analysisStyle || 'smart_adaptive';
-
     let aiResult: any = null;
     let prioritizedKey = getPrioritizedGeminiKey(this.settings.apiKey);
 
-    // If no key yet, perform quick sync with published Netlify deployment
     if (!prioritizedKey) {
       try {
         const synced = await syncDefaultApiKeyFromWeb();
@@ -442,106 +251,75 @@ export class QuranChatSession {
       } catch {}
     }
 
-    // Strategy 1: Direct Client Call to Google Gemini API using @google/genai SDK
-    if (prioritizedKey) {
+    // Try server-side proxy first
+    const candidateEndpoints = [
+      typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('about:blank') ? `${window.location.origin.replace(/\/$/, '')}/api/ai/chat` : null,
+      '/api/ai/chat',
+      'https://qurankrim20.netlify.app/api/ai/chat'
+    ].filter(Boolean) as string[];
+
+    const uniqueEndpoints = Array.from(new Set(candidateEndpoints));
+
+    for (const endpointUrl of uniqueEndpoints) {
       try {
-        console.info("[GeminiService] Connecting directly to Google Gemini API...");
-        aiResult = await this.generateDirectClientResponse(userMessage, username, history, style, prioritizedKey);
-      } catch (clientErr: any) {
-        console.warn("[GeminiService] Direct Gemini API call attempt encountered issue, trying server proxy endpoint...", clientErr);
-      }
-    }
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (prioritizedKey) headers['x-user-gemini-key'] = prioritizedKey;
 
-    // Strategy 2: Server-side proxy endpoint (/api/ai/chat and /.netlify/functions/ai-chat)
-    if (!aiResult) {
-      // Smart detection for Capacitor APK / WebView / local file environment
-      const isNativeApp = 
-        Capacitor.isNativePlatform() || 
-        (typeof window !== 'undefined' && (
-          window.location.protocol === 'file:' || 
-          window.location.hostname === 'localhost' || 
-          window.location.hostname === '127.0.0.1' ||
-          window.location.origin.includes('capacitor')
-        ));
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 12000);
 
-      const candidateEndpoints: string[] = [];
-      
-      if (isNativeApp) {
-        // In APK / Native app, prioritize published Netlify serverless endpoints directly!
-        candidateEndpoints.push('https://qurankrim20.netlify.app/api/ai/chat');
-        candidateEndpoints.push('https://qurankrim20.netlify.app/.netlify/functions/ai-chat');
-        if (import.meta.env.VITE_BACKEND_API_URL) {
-          candidateEndpoints.push(`${(import.meta.env.VITE_BACKEND_API_URL as string).replace(/\/$/, '')}/api/ai/chat`);
-        }
-      } else {
-        // In standard web browser, check relative / origin first, then Netlify
-        if (typeof window !== 'undefined' && window.location.origin && !window.location.origin.includes('about:blank')) {
-          candidateEndpoints.push(`${window.location.origin.replace(/\/$/, '')}/api/ai/chat`);
-          candidateEndpoints.push('/api/ai/chat');
-        }
-        candidateEndpoints.push('https://qurankrim20.netlify.app/api/ai/chat');
-        candidateEndpoints.push('https://qurankrim20.netlify.app/.netlify/functions/ai-chat');
-        if (import.meta.env.VITE_BACKEND_API_URL) {
-          candidateEndpoints.push(`${(import.meta.env.VITE_BACKEND_API_URL as string).replace(/\/$/, '')}/api/ai/chat`);
-        }
-      }
+        const response = await fetch(endpointUrl, {
+          method: 'POST',
+          headers,
+          signal: controller.signal,
+          body: JSON.stringify({
+            userMessage,
+            history: (history || []).map(h => ({
+              role: h.type === 'user' ? 'user' : 'model',
+              content: h.content,
+              data: h.data
+            })),
+            settings: {
+              model: this.model,
+              creativityLevel: this.settings.creativityLevel,
+              analysisStyle: style
+            },
+            style,
+            username
+          })
+        });
 
-      const uniqueEndpoints = Array.from(new Set(candidateEndpoints.filter(Boolean)));
+        clearTimeout(timeoutId);
 
-      for (const endpointUrl of uniqueEndpoints) {
-        try {
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          if (prioritizedKey) headers['x-user-gemini-key'] = prioritizedKey;
-
-          const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 12000); // 12 second timeout for robust response
-
-          const response = await fetch(endpointUrl, {
-            method: 'POST',
-            headers,
-            signal: controller.signal,
-            body: JSON.stringify({
-              userMessage,
-              history: (history || []).map(h => ({
-                role: h.type === 'user' ? 'user' : 'model',
-                content: h.content,
-                data: h.data
-              })),
-              settings: {
-                model: this.model,
-                creativityLevel: this.settings.creativityLevel,
-                analysisStyle: style
-              },
-              style,
-              username
-            })
-          });
-
-          clearTimeout(timeoutId);
-
-          if (response.ok) {
-            const jsonResult = await response.json();
-            if (jsonResult && jsonResult.success && jsonResult.data) {
-              aiResult = jsonResult.data;
-              console.log(`[GeminiService] Successfully retrieved AI response from endpoint: ${endpointUrl}`);
-              break;
-            }
+        if (response.ok) {
+          const jsonResult = await response.json();
+          if (jsonResult && jsonResult.success && jsonResult.data) {
+            aiResult = jsonResult.data;
+            break;
           }
-        } catch (endpointErr) {
-          console.warn(`[GeminiService] Server endpoint attempt ${endpointUrl} failed:`, endpointErr);
         }
+      } catch (endpointErr) {
+        console.warn(`[GeminiService] Server endpoint ${endpointUrl} failed, trying next...`, endpointErr);
       }
     }
 
-    // If both direct client call and backend server proxy failed, throw a clean error
+    // If server proxy failed, fallback to direct client-side call if prioritizedKey is available
+    if (!aiResult && prioritizedKey) {
+      try {
+        console.info("[GeminiService] Fallback to direct client AI generation...");
+        aiResult = await this.generateDirectClientResponse(userMessage, username, history, style, prioritizedKey);
+      } catch (clientFallbackErr) {
+        console.warn("[GeminiService] Client fallback also failed:", clientFallbackErr);
+      }
+    }
+
     if (!aiResult) {
-      throw new Error("تعذر الاتصال بمركز الذكاء الاصطناعي (Gemini). يرجى التأكد من توفر الاتصال بالإنترنت والمحاولة مجدداً.");
+      throw new Error("لم يتم العثور على مفتاح Gemini API صالح، أو تعذر الاتصال بالخادم. يرجى إدخال مفتاحك في إعدادات التطبيق للاستفادة من المساعد الذكي.");
     }
 
     try {
       if (onProgress) onProgress('verifying');
 
-      // 3. Verification Layer: Verify and retrieve verified Quran text
       const verifiedVerses: Verse[] = await Promise.all(
         (aiResult.verseMappings || []).map(async (mapping: any) => {
           try {
@@ -564,7 +342,6 @@ export class QuranChatSession {
               tadabbur: mapping.tadabbur,
             };
           } catch (e) {
-            console.error(`Failed to verify or retrieve verse ${mapping.surahNumber}:${mapping.ayahNumber}`, e);
             const fallbackSurah = await QuranDataService.fetchSurahName(mapping.surahNumber);
             const fallbackText = mapping.arabicText || "عذراً، تعذر جلب نص الآية الكريمة.";
             return {

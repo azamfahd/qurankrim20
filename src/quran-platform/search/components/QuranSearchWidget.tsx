@@ -23,13 +23,14 @@ import {
 } from '../types';
 import { useQuranContext } from '../../store/QuranContext';
 import { getCleanSurahName } from '../../components/AyahMarker';
+import { SURAH_START_PAGES } from '../../data/surahsData';
 
 export const QuranSearchWidget: React.FC<{
   onSelectSurah?: (surahNum: number) => void;
   onSelectAyah?: (surahNum: number, ayahNum: number, pageNum: number) => void;
   onSelectPage?: (pageNum: number) => void;
 }> = ({ onSelectSurah, onSelectAyah, onSelectPage }) => {
-  const { setCurrentView, setCurrentSurah, setCurrentAyah, setCurrentPage, setPlayingAyahNumber } = useQuranContext();
+  const { openReaderAt, openReaderAtPage } = useQuranContext();
 
   const [query, setQuery] = useState('');
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<'all' | 'surah' | 'ayah' | 'page' | 'juz'>('all');
@@ -41,11 +42,28 @@ export const QuranSearchWidget: React.FC<{
 
   const searchService = QuranSearchService.getInstance();
   const searchTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   // Load history on mount
   useEffect(() => {
     setHistory(searchService.getHistory());
   }, []);
+
+  // Close suggestions dropdown when tapping outside the search widget
+  useEffect(() => {
+    if (!showSuggestions) return;
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setShowSuggestions(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, [showSuggestions]);
 
   // Detect query intent dynamically
   const detectQueryIntent = (q: string): { label: string; icon: string } => {
@@ -82,10 +100,12 @@ export const QuranSearchWidget: React.FC<{
     if (!val.trim()) {
       setResult(null);
       setSuggestions([]);
+      setShowSuggestions(false);
       setIsSearching(false);
       return;
     }
 
+    setShowSuggestions(true);
     setIsSearching(true);
 
     // Get suggestions instantly
@@ -145,34 +165,29 @@ export const QuranSearchWidget: React.FC<{
 
   // Jump Handlers
   const handleJumpToSurah = (surahNum: number) => {
+    setShowSuggestions(false);
     if (onSelectSurah) {
       onSelectSurah(surahNum);
     } else {
-      setCurrentSurah(surahNum);
-      setPlayingAyahNumber(null);
-      setCurrentAyah(1);
-      setCurrentView('reader');
+      openReaderAt(surahNum, 1, SURAH_START_PAGES[surahNum - 1] || 1);
     }
   };
 
   const handleJumpToAyah = (surahNum: number, ayahNum: number, pageNum: number) => {
+    setShowSuggestions(false);
     if (onSelectAyah) {
       onSelectAyah(surahNum, ayahNum, pageNum);
     } else {
-      setCurrentSurah(surahNum);
-      setPlayingAyahNumber(null);
-      setCurrentAyah(ayahNum);
-      setCurrentPage(pageNum);
-      setCurrentView('reader');
+      openReaderAt(surahNum, ayahNum, pageNum || SURAH_START_PAGES[surahNum - 1] || 1);
     }
   };
 
   const handleJumpToPage = (pageNum: number) => {
+    setShowSuggestions(false);
     if (onSelectPage) {
       onSelectPage(pageNum);
     } else {
-      setCurrentPage(pageNum);
-      setCurrentView('reader');
+      openReaderAtPage(pageNum);
     }
   };
 
@@ -212,7 +227,7 @@ export const QuranSearchWidget: React.FC<{
   ];
 
   return (
-    <div className="w-full space-y-2 text-right" dir="rtl">
+    <div ref={containerRef} className="w-full space-y-2 text-right" dir="rtl">
       {/* Search Bar Header */}
       <div className="relative">
         <div className="relative flex items-center group">
@@ -228,7 +243,17 @@ export const QuranSearchWidget: React.FC<{
             type="text"
             value={query}
             onChange={handleInputChange}
-            onFocus={() => setShowSuggestions(true)}
+            onFocus={() => {
+              if (query.trim()) setShowSuggestions(true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                executeSearch(query);
+              } else if (e.key === 'Escape') {
+                setShowSuggestions(false);
+              }
+            }}
             placeholder="ابحث بالنص، اسم السورة، رقم الصفحة، الجزء، أو الكلمة..."
             className="w-full pr-11 sm:pr-12 pl-10 sm:pl-11 py-2.5 sm:py-3 border border-amber-400/35 dark:border-amber-500/30 rounded-2xl bg-white/95 dark:bg-gray-900/95 text-gray-900 dark:text-gray-100 placeholder-gray-400 dark:placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-amber-400/50 focus:border-amber-500 text-xs sm:text-sm shadow-md transition-all font-medium"
           />
@@ -264,17 +289,19 @@ export const QuranSearchWidget: React.FC<{
               initial={{ opacity: 0, y: -5 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -5 }}
-              className="absolute z-30 w-full mt-1.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl shadow-xl max-h-[350px] overflow-y-auto custom-scrollbar"
+              className="absolute z-40 w-full mt-1.5 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl shadow-2xl max-h-[300px] overflow-y-auto custom-scrollbar"
             >
               {suggestions.map((sug, idx) => (
-                <div
+                <button
+                  type="button"
                   key={`sug-${sug.text}-${sug.category}-${idx}`}
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     if (sug.targetSurah) handleJumpToSurah(sug.targetSurah);
                     else if (sug.targetPage) handleJumpToPage(sug.targetPage);
                     else executeSearch(sug.text);
                   }}
-                  className="px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-800/80 cursor-pointer flex items-center justify-between border-b border-gray-100 dark:border-gray-800/50 last:border-0 transition-colors text-xs sm:text-sm"
+                  className="w-full text-right px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-800/80 cursor-pointer flex items-center justify-between border-b border-gray-100 dark:border-gray-800/50 last:border-0 transition-colors text-xs sm:text-sm"
                 >
                   <div className="flex items-center gap-2">
                     <Sparkles size={14} className="text-[var(--color-primary)]" />
@@ -285,7 +312,7 @@ export const QuranSearchWidget: React.FC<{
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500">
                     {sug.category}
                   </span>
-                </div>
+                </button>
               ))}
             </motion.div>
           )}

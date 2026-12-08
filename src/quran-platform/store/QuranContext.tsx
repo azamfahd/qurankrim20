@@ -1,26 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
 import { QuranDataService } from '../services/QuranDataService';
-import { SURAHS_STATIC_LIST } from '../data/surahsData';
+import { SURAHS_STATIC_LIST, SURAH_START_PAGES } from '../data/surahsData';
 
 type ViewType = 'index' | 'reader' | 'tafsir' | 'info' | 'memorize' | 'stats';
 
 export type MushafTheme = 'royal_green' | 'shamarli' | 'golden' | 'tajweed' | 'night';
-
-// Standard start page of each of the 114 Surahs in the standard 604-page Medina Mushaf
-const SURAH_START_PAGES = [
-  1, 2, 50, 77, 106, 128, 151, 177, 187, 208,
-  221, 235, 249, 255, 262, 267, 282, 293, 305, 312,
-  322, 332, 342, 350, 359, 367, 377, 385, 396, 404,
-  411, 415, 418, 428, 434, 440, 446, 453, 458, 467,
-  477, 483, 489, 496, 499, 502, 507, 511, 515, 518,
-  520, 523, 526, 528, 531, 534, 537, 542, 545, 549,
-  551, 553, 554, 556, 558, 560, 562, 564, 566, 568,
-  570, 572, 574, 575, 577, 578, 580, 582, 583, 585,
-  586, 587, 587, 589, 590, 591, 591, 592, 593, 594,
-  595, 595, 596, 596, 597, 597, 598, 598, 599, 600,
-  600, 600, 601, 601, 601, 602, 602, 602, 603, 603,
-  603, 604, 604, 604
-];
+export type ReaderLayout = 'flexible' | 'printed';
 
 interface QuranContextProps {
   currentView: ViewType;
@@ -32,6 +17,8 @@ interface QuranContextProps {
   setSurahAndAyah: (surah: number, ayah: number) => void;
   currentPage: number;
   setCurrentPage: (page: number) => void;
+  openReaderAt: (surahNum: number, ayahNum?: number, pageNum?: number) => void;
+  openReaderAtPage: (pageNum: number) => void;
   isAudioPlaying: boolean;
   setIsAudioPlaying: (playing: boolean) => void;
   isAudioSessionActive: boolean;
@@ -42,12 +29,17 @@ interface QuranContextProps {
   setFontSize: (size: number) => void;
   mushafTheme: MushafTheme;
   setMushafTheme: (theme: MushafTheme) => void;
+  readerLayout: ReaderLayout;
+  setReaderLayout: (layout: ReaderLayout) => void;
   showSettingsModal: boolean;
   setShowSettingsModal: (show: boolean) => void;
   showAudioModal: boolean;
   setShowAudioModal: (show: boolean) => void;
   showSurahSettingsModal: boolean;
   setShowSurahSettingsModal: (show: boolean) => void;
+  showQuickJumpModal: boolean;
+  setShowQuickJumpModal: (show: boolean) => void;
+  goBackInMushaf: () => boolean;
   surahSettingsNumber: number;
   setSurahSettingsNumber: (num: number) => void;
   openSurahSettings: (surahNum?: number) => void;
@@ -102,7 +94,24 @@ interface QuranProviderProps {
 }
 
 export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialSurah: propsSurah, initialAyah: propsAyah, initialView: propsView }) => {
-  const [currentView, setCurrentView] = useState<ViewType>(propsView || 'index');
+  const [currentView, setCurrentViewState] = useState<ViewType>(propsView || 'index');
+  const viewHistoryRef = useRef<ViewType[]>(propsView && propsView !== 'index' ? ['index'] : []);
+
+  const setCurrentView = useCallback((nextView: ViewType) => {
+    setCurrentViewState((prevView) => {
+      if (prevView === nextView) return prevView;
+      if (nextView === 'index') {
+        viewHistoryRef.current = [];
+      } else {
+        const last = viewHistoryRef.current[viewHistoryRef.current.length - 1];
+        if (last !== prevView) {
+          viewHistoryRef.current.push(prevView);
+        }
+      }
+      return nextView;
+    });
+  }, []);
+
   const [currentSurah, setCurrentSurah] = useState<number>(() => {
     return propsSurah || Number(localStorage.getItem('quran_last_surah') || '1');
   });
@@ -115,6 +124,11 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
     }
     return Number(localStorage.getItem('quran_last_page') || '1');
   });
+
+  // Pre-warm the bundled offline Quran JSON immediately on Mushaf mount
+  useEffect(() => {
+    QuranDataService.warmUpBundledQuran().catch(() => {});
+  }, []);
 
   const pendingPositionRef = useRef<{ surah: number; ayah: number } | null>(null);
 
@@ -198,9 +212,20 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
 
   const [fontSize, setFontSize] = useState<number>(22);
   const [mushafTheme, setMushafTheme] = useState<MushafTheme>(localStorage.getItem('quran_mushaf_theme') as MushafTheme || 'royal_green');
+  const [readerLayout, setReaderLayoutState] = useState<ReaderLayout>(() => {
+    const saved = localStorage.getItem('quran_reader_layout');
+    return saved === 'printed' ? 'printed' : 'flexible';
+  });
+  const setReaderLayout = useCallback((layout: ReaderLayout) => {
+    setReaderLayoutState(layout);
+    try {
+      localStorage.setItem('quran_reader_layout', layout);
+    } catch {}
+  }, []);
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [showAudioModal, setShowAudioModal] = useState<boolean>(false);
   const [showSurahSettingsModal, setShowSurahSettingsModal] = useState<boolean>(false);
+  const [showQuickJumpModal, setShowQuickJumpModal] = useState<boolean>(false);
   const [surahSettingsNumber, setSurahSettingsNumber] = useState<number>(1);
 
   const openSurahSettings = (surahNum?: number) => {
@@ -382,6 +407,39 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
     window.dispatchEvent(new CustomEvent('quran_audio_command', { detail: { action: 'stop' } }));
   }, []);
 
+  const openReaderAt = useCallback((surahNum: number, ayahNum: number = 1, pageNum?: number) => {
+    const safeSurah = Math.max(1, Math.min(114, surahNum));
+    const surahMeta = SURAHS_STATIC_LIST.find(s => s.number === safeSurah);
+    const maxAyahs = surahMeta?.numberOfAyahs || 286;
+    const safeAyah = Math.max(1, Math.min(ayahNum, maxAyahs));
+    const fallbackStartPage = SURAH_START_PAGES[safeSurah - 1] || 1;
+    const resolvedPage = pageNum && pageNum >= 1 && pageNum <= 604 ? pageNum : fallbackStartPage;
+
+    if (isAudioSessionActive && (safeSurah !== currentSurah || resolvedPage !== currentPage || isAudioPlaying)) {
+      stopAudioPlayback();
+    } else {
+      setPlayingAyahNumber(null);
+    }
+
+    pendingPositionRef.current = { surah: safeSurah, ayah: safeAyah };
+    setCurrentSurah(safeSurah);
+    setCurrentAyah(safeAyah);
+    setCurrentPage(resolvedPage);
+    setCurrentView('reader');
+  }, [isAudioSessionActive, isAudioPlaying, currentSurah, currentPage, stopAudioPlayback]);
+
+  const openReaderAtPage = useCallback((pageNum: number) => {
+    const safePage = Math.max(1, Math.min(604, pageNum));
+    if (isAudioSessionActive) {
+      stopAudioPlayback();
+    } else {
+      setPlayingAyahNumber(null);
+    }
+    pendingPositionRef.current = null;
+    setCurrentPage(safePage);
+    setCurrentView('reader');
+  }, [isAudioSessionActive, stopAudioPlayback]);
+
   // Synchronize currentPage when currentSurah or currentAyah changes
   useEffect(() => {
     let active = true;
@@ -421,6 +479,45 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
     };
   }, [currentSurah, currentAyah]);
 
+  const goBackInMushaf = useCallback((): boolean => {
+    if (showSurahSettingsModal) {
+      setShowSurahSettingsModal(false);
+      return true;
+    }
+    if (showAudioModal) {
+      setShowAudioModal(false);
+      return true;
+    }
+    if (showSettingsModal) {
+      setShowSettingsModal(false);
+      return true;
+    }
+    if (showQuickJumpModal) {
+      setShowQuickJumpModal(false);
+      return true;
+    }
+    if (isImmersive) {
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+      setIsImmersive(false);
+      return true;
+    }
+    if (currentView !== 'index') {
+      let popped: ViewType | undefined = undefined;
+      while (viewHistoryRef.current.length > 0) {
+        const candidate = viewHistoryRef.current.pop();
+        if (candidate && candidate !== currentView) {
+          popped = candidate;
+          break;
+        }
+      }
+      setCurrentViewState(popped || 'index');
+      return true;
+    }
+    return false;
+  }, [showSurahSettingsModal, showAudioModal, showSettingsModal, showQuickJumpModal, isImmersive, currentView]);
+
   return (
     <QuranContext.Provider
       value={{
@@ -433,6 +530,8 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
         setSurahAndAyah,
         currentPage,
         setCurrentPage,
+        openReaderAt,
+        openReaderAtPage,
         isAudioPlaying,
         setIsAudioPlaying,
         isAudioSessionActive,
@@ -443,12 +542,17 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
         setFontSize,
         mushafTheme,
         setMushafTheme,
+        readerLayout,
+        setReaderLayout,
         showSettingsModal,
         setShowSettingsModal,
         showAudioModal,
         setShowAudioModal,
         showSurahSettingsModal,
         setShowSurahSettingsModal,
+        showQuickJumpModal,
+        setShowQuickJumpModal,
+        goBackInMushaf,
         surahSettingsNumber,
         setSurahSettingsNumber,
         openSurahSettings,
