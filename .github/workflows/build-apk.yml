@@ -99,9 +99,24 @@ jobs:
           test -s "$APK" || { echo "Expected signed APK not found: $APK"; exit 1; }
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
           test -x "$APKSIGNER" || { echo 'Android apksigner was not found.'; exit 1; }
-          VERIFY_OUT=$("$APKSIGNER" verify --verbose --min-sdk-version 24 "$APK" 2>&1)
+          MIN_SDK_VERSION=$(sed -nE 's/^[[:space:]]*minSdkVersion[[:space:]]*=[[:space:]]*([0-9]+).*$/\1/p' android/variables.gradle | head -n1)
+          if ! [[ "$MIN_SDK_VERSION" =~ ^[0-9]+$ ]]; then
+            echo 'Could not determine Android minSdkVersion for signature validation.'
+            exit 1
+          fi
+          echo "Verifying APK signatures for minSdkVersion=$MIN_SDK_VERSION"
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --min-sdk-version "$MIN_SDK_VERSION" "$APK" 2>&1)
           echo "$VERIFY_OUT"
-          for scheme in "v1 scheme (JAR signing): true" "v2 scheme (APK Signature Scheme v2): true" "v3 scheme (APK Signature Scheme v3): true"; do
+          REQUIRED_SCHEMES=(
+            "v2 scheme (APK Signature Scheme v2): true"
+            "v3 scheme (APK Signature Scheme v3): true"
+          )
+          if (( MIN_SDK_VERSION < 24 )); then
+            REQUIRED_SCHEMES+=("v1 scheme (JAR signing): true")
+          elif ! grep -Fq "v1 scheme (JAR signing): true" <<< "$VERIFY_OUT"; then
+            echo "v1 JAR signing is absent; allowed for minSdkVersion >= 24."
+          fi
+          for scheme in "${REQUIRED_SCHEMES[@]}"; do
             if ! grep -Fq "$scheme" <<< "$VERIFY_OUT"; then
               echo "APK missing required signature scheme: $scheme"
               exit 1

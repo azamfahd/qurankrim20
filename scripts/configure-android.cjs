@@ -952,7 +952,7 @@ public class MainActivity extends BridgeActivity {
     console.warn('MainActivity configuration notice:', mainActErr);
   }
 
-  // 8. Configure variables.gradle & build.gradle with v1+v2+v3 release signing and incremented versionCode
+  // 8. Configure release signing and incremented versionCode. With minSdk 24+, v2/v3 are required; v1 is requested for legacy compatibility.
   try {
     const variablesGradlePath = path.join(__dirname, '..', 'android', 'variables.gradle');
     if (fs.existsSync(variablesGradlePath)) {
@@ -1004,7 +1004,7 @@ public class MainActivity extends BridgeActivity {
       gradleContent = gradleContent.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
       gradleContent = gradleContent.replace(/versionName\s+["'][^"']+["']/, `versionName "${versionName}"`);
 
-      // 2. Inject signingConfigs block with v1 + v2 + v3 signing enabled for all Android phones & OEM installers
+      // 2. Request v1 and enable v2/v3 signing. CI requires v1 only when minSdkVersion is below 24.
       if (!gradleContent.includes('signingConfigs {')) {
         const signingBlock = `    signingConfigs {
         release {
@@ -1040,7 +1040,7 @@ public class MainActivity extends BridgeActivity {
       }
 
       fs.writeFileSync(buildGradlePath, gradleContent, 'utf8');
-      console.log('✅ Configured v1+v2+v3 release signing from protected CI environment and dynamic versionCode.');
+      console.log('✅ Configured Android release signing (v1 requested, v2/v3 enabled) from the protected CI environment and dynamic versionCode.');
     }
   } catch (gradleErr) {
     console.error('Android release signing configuration failed:', gradleErr.message);
