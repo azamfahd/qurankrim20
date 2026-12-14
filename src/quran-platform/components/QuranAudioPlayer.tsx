@@ -71,11 +71,15 @@ const QuranAudioPlayer = () => {
     showAudioModal,
     setShowAudioModal,
     isAudioSessionActive,
+    stopAudioPlayback,
     sleepTimerRemainingSec,
     setSleepTimerRemainingSec,
     sleepTimerMinutes,
     setSleepTimer,
   } = useQuranContext();
+
+  const stopAudioPlaybackRef = useRef(stopAudioPlayback);
+  stopAudioPlaybackRef.current = stopAudioPlayback;
 
   const audioRef = useRef<HTMLAudioElement>(null);
   const [surahData, setSurahData] = useState<any>(null);
@@ -1238,6 +1242,8 @@ const QuranAudioPlayer = () => {
         audioCommandActionsRef.current.seek(detail.seekTime);
       } else if (detail.action === 'request_telemetry') {
         audioCommandActionsRef.current.telemetry();
+      } else if (detail.action === 'stop_from_notification') {
+        stopAudioPlaybackRef.current();
       } else if (detail.action === 'stop') {
         if (delayTimeoutRef.current) clearTimeout(delayTimeoutRef.current);
         if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
@@ -1422,6 +1428,7 @@ const QuranAudioPlayer = () => {
   }, [playingAyahNumber, rangeStart, currentSurah, continuousPlay, playbackRate]);
 
   useEffect(() => {
+    if (!isAudioSessionActive && !isAudioPlaying) return;
     const activeAyah = playingAyahNumber || rangeStart;
     const displaySurahName = surahData?.number === currentSurah ? surahData.name : currentSurahMeta.name;
     MediaSessionService.updateMetadata({
@@ -1431,15 +1438,24 @@ const QuranAudioPlayer = () => {
     }, {
       onPlay: () => handlersRef.current.play(),
       onPause: () => handlersRef.current.pause(),
+      onStop: () => stopAudioPlaybackRef.current(),
       onPrevious: () => handlersRef.current.prev(),
       onNext: () => handlersRef.current.next(),
       onSeek: (details) => handlersRef.current.seek(details)
     });
-  }, [playingAyahNumber, rangeStart, surahData, currentSurah, currentSurahMeta.name, reciter]);
+  }, [isAudioSessionActive, isAudioPlaying, playingAyahNumber, rangeStart, surahData, currentSurah, currentSurahMeta.name, reciter]);
 
   useEffect(() => {
-    MediaSessionService.setPlaybackState(isAudioPlaying ? 'playing' : 'paused');
-  }, [isAudioPlaying]);
+    MediaSessionService.setPlaybackState(
+      isAudioPlaying ? 'playing' : isAudioSessionActive ? 'paused' : 'none'
+    );
+  }, [isAudioPlaying, isAudioSessionActive]);
+
+  useEffect(() => {
+    return () => {
+      MediaSessionService.setPlaybackState('none');
+    };
+  }, []);
 
   const filteredReciters = RECITERS.filter(r => 
     r.name.includes(searchReciter) || r.sub.includes(searchReciter)

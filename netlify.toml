@@ -13,6 +13,12 @@
   force = true
 
 [[redirects]]
+  from = "/ota-bundle.zip"
+  to = "https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip"
+  status = 302
+  force = true
+
+[[redirects]]
   from = "/api/ai/chat"
   to = "/.netlify/functions/ai-chat"
   status = 200

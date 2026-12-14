@@ -46,8 +46,13 @@ import {
   HeartHandshake,
   BookHeart,
   Bell,
+  Volume2,
+  Play,
+  Pause,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { QuranProvider, useQuranContext } from "./quran-platform/store/QuranContext";
+import { SURAHS_STATIC_LIST } from "./quran-platform/data/surahsData";
 
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { lazyWithRetry } from "./utils/lazyWithRetry";
@@ -194,6 +199,10 @@ const QuranPlatformModal = lazyWithRetry(
   () => import("./quran-platform/QuranPlatformModal"),
   "QuranPlatformModal"
 );
+const QuranAudioPlayer = lazyWithRetry(
+  () => import("./quran-platform/components/QuranAudioPlayer"),
+  "QuranAudioPlayer"
+);
 const AgriculturalCalendarModal = lazyWithRetry(
   () => import("./components/AgriculturalCalendarModal")
 );
@@ -212,6 +221,89 @@ const OwnerAdminModal = lazyWithRetry(
 );
 
 const ModalSuspenseFallback = () => null;
+
+const PersistentQuranAudioBridge: React.FC<{
+  isQuranPlatformOpen: boolean;
+  onOpenMushaf: () => void;
+}> = ({ isQuranPlatformOpen, onOpenMushaf }) => {
+  const {
+    isAudioPlaying,
+    isAudioSessionActive,
+    setIsAudioPlaying,
+    stopAudioPlayback,
+    currentSurah,
+    playingAyahNumber,
+  } = useQuranContext();
+
+  const shouldMountEngine = isQuranPlatformOpen || isAudioSessionActive || isAudioPlaying;
+  const surahTitle = React.useMemo(() => {
+    const found = SURAHS_STATIC_LIST.find((s) => s.number === currentSurah);
+    return found ? found.name.replace(/^سورة\s+/u, "") : `${currentSurah}`;
+  }, [currentSurah]);
+
+  if (!shouldMountEngine) return null;
+
+  return (
+    <>
+      <Suspense fallback={null}>
+        <QuranAudioPlayer />
+      </Suspense>
+
+      {!isQuranPlatformOpen && isAudioSessionActive && (
+        <div
+          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[85] w-[calc(100%-1.5rem)] max-w-[440px] pointer-events-auto"
+          style={{ marginBottom: "var(--safe-area-bottom, 0px)" }}
+          dir="rtl"
+        >
+          <div className="bg-emerald-950/95 backdrop-blur-md text-amber-50 border border-amber-400/35 rounded-2xl shadow-2xl px-3 py-2 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={onOpenMushaf}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-right cursor-pointer"
+              title="العودة إلى المصحف الشريف"
+            >
+              <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-400/30 flex items-center justify-center shrink-0">
+                <Volume2
+                  size={17}
+                  className={`text-amber-300 ${isAudioPlaying ? "animate-pulse" : ""}`}
+                />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-amber-100 truncate">
+                  سورة {surahTitle}
+                </div>
+                <div className="text-[11px] text-emerald-200/80 truncate">
+                  {playingAyahNumber ? `الآية ${playingAyahNumber}` : "تلاوة متصلة في الخلفية"}
+                </div>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsAudioPlaying(!isAudioPlaying)}
+                className="w-9 h-9 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center cursor-pointer transition-colors"
+                aria-label={isAudioPlaying ? "إيقاف مؤقت للتلاوة" : "متابعة التلاوة"}
+                title={isAudioPlaying ? "إيقاف مؤقت" : "تشغيل"}
+              >
+                {isAudioPlaying ? <Pause size={16} /> : <Play size={16} />}
+              </button>
+              <button
+                type="button"
+                onClick={stopAudioPlayback}
+                className="w-9 h-9 rounded-xl bg-white/10 hover:bg-red-500/30 text-amber-100 flex items-center justify-center cursor-pointer transition-colors"
+                aria-label="إيقاف التلاوة"
+                title="إيقاف التلاوة"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
 
 const LOADING_MESSAGES = [
   "نغوص في أعماق آيات الذكر الحكيم...",
@@ -2677,15 +2769,22 @@ const App: React.FC = () => {
             />
           )}
 
-          {isQuranPlatformOpen && (
-            <QuranPlatformModal
-              isOpen={isQuranPlatformOpen}
-              onClose={() => setIsQuranPlatformOpen(false)}
-              initialSurah={quranInitialState.surah}
-              initialAyah={quranInitialState.ayah}
-              initialView={quranInitialState.view}
+          <QuranProvider>
+            {isQuranPlatformOpen && (
+              <QuranPlatformModal
+                isOpen={isQuranPlatformOpen}
+                onClose={() => setIsQuranPlatformOpen(false)}
+                initialSurah={quranInitialState.surah}
+                initialAyah={quranInitialState.ayah}
+                initialView={quranInitialState.view}
+              />
+            )}
+
+            <PersistentQuranAudioBridge
+              isQuranPlatformOpen={isQuranPlatformOpen}
+              onOpenMushaf={() => openQuran(undefined, undefined, "reader")}
             />
-          )}
+          </QuranProvider>
 
           {isAboutOpen && (
             <AboutModal

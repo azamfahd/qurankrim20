@@ -241,18 +241,20 @@ async function startServer() {
     });
   });
 
-  // Provide public/client AI key endpoint to synchronize default key with APK / Native app
+  // AI availability status endpoint (never exposes raw server API keys to browser clients)
   app.get("/api/ai/key", (req, res) => {
-    const defaultKey = (
-      process.env.VITE_GEMINI_API_KEY || 
-      process.env.GEMINI_API_KEY || 
-      process.env.API_KEY || 
+    const rawKey = (
+      process.env.GEMINI_API_KEY ||
+      process.env.VITE_GEMINI_API_KEY ||
+      process.env.API_KEY ||
       ""
     ).trim();
+    const configured = Boolean(rawKey);
     res.json({
       success: true,
-      hasKey: Boolean(defaultKey),
-      key: defaultKey
+      configured,
+      hasKey: configured,
+      status: configured ? "ready" : "no_key"
     });
   });
 

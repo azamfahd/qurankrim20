@@ -3,11 +3,18 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { 
   X, BookOpen, Palette, Type, Check, Settings, ChevronLeft, ChevronRight, Hash, 
   Volume2, Target, BarChart2, RefreshCw, Cloud, Database, Sparkles, 
-  Loader2, ArrowDownToLine, Trash2
+  Loader2, ArrowDownToLine, Trash2, BookText, Library, ChevronDown, ChevronUp,
+  CheckCircle2, AlertCircle
 } from 'lucide-react';
 import { useQuranContext } from '../store/QuranContext';
 import { QuranSyncService } from '../services/quranSyncService';
-import { QuranDataService, TextCacheProgress } from '../services/QuranDataService';
+import {
+  QuranDataService,
+  TextCacheProgress,
+  MushafCacheStatus,
+  TafsirsCacheStatus,
+  TafsirCacheProgress
+} from '../services/QuranDataService';
 import { DownloadManager } from '../../services/DownloadManager';
 import { QURAN_RECITERS, normalizeReciterId } from '../../utils/quranAudio';
 import { MUSHAF_THEMES } from '../constants/mushafThemes';
@@ -52,13 +59,36 @@ export const QuranSettingsModal: React.FC = () => {
   const [syncLoading, setSyncLoading] = useState<boolean>(false);
   const [syncMessage, setSyncMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
-  const [textCacheStatus, setTextCacheStatus] = useState<{ isCached: boolean; count: number; total: number }>({ isCached: false, count: 0, total: 1176 });
-  const [textDownloadProgress, setTextDownloadProgress] = useState<TextCacheProgress | null>(null);
-  const [cacheMessage, setCacheMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const [mushafCacheStatus, setMushafCacheStatus] = useState<MushafCacheStatus>({
+    isCached: false,
+    isExplicitlyCached: false,
+    isBundledReady: false,
+    count: 0,
+    total: 720
+  });
+  const [mushafDownloadProgress, setMushafDownloadProgress] = useState<TextCacheProgress | null>(null);
+  const [mushafMessage, setMushafMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
-  const checkTextCacheStatus = async () => {
-    const status = await QuranDataService.checkFullCacheStatus();
-    setTextCacheStatus(status);
+  const [tafsirsCacheStatus, setTafsirsCacheStatus] = useState<TafsirsCacheStatus>({
+    isCached: false,
+    completedSurahs: 0,
+    totalSurahs: 1254,
+    completedScholars: 0,
+    totalScholars: 11,
+    scholars: []
+  });
+  const [tafsirsDownloadProgress, setTafsirsDownloadProgress] = useState<TafsirCacheProgress | null>(null);
+  const [tafsirsMessage, setTafsirsMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const [showTafsirDetails, setShowTafsirDetails] = useState<boolean>(true);
+  const [backupMessage, setBackupMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
+
+  const refreshOfflineStatuses = async () => {
+    const [mStatus, tStatus] = await Promise.all([
+      QuranDataService.checkMushafCacheStatus(),
+      QuranDataService.checkTafsirsCacheStatus()
+    ]);
+    setMushafCacheStatus(mStatus);
+    setTafsirsCacheStatus(tStatus);
   };
 
   useEffect(() => {
@@ -132,8 +162,72 @@ export const QuranSettingsModal: React.FC = () => {
         }
       };
       checkUser();
-      checkTextCacheStatus();
+      refreshOfflineStatuses();
+
+      const activeMushafTask = DownloadManager.getTask('quran-mushaf-text');
+      if (activeMushafTask && activeMushafTask.status === 'downloading') {
+        setMushafDownloadProgress({
+          completed: activeMushafTask.completedItems,
+          total: activeMushafTask.totalItems || 720,
+          percentage: activeMushafTask.progress,
+          status: 'downloading'
+        });
+      }
+      const activeTafsirTask = DownloadManager.getTask('quran-tafsirs-all');
+      if (activeTafsirTask && activeTafsirTask.status === 'downloading') {
+        setTafsirsDownloadProgress((prev) =>
+          prev || {
+            completed: activeTafsirTask.completedItems,
+            total: activeTafsirTask.totalItems || 1254,
+            percentage: activeTafsirTask.progress,
+            completedScholars: 0,
+            totalScholars: 11,
+            currentScholarName: 'جاري تحميل التفاسير...',
+            status: 'downloading',
+            scholars: []
+          }
+        );
+      }
     }
+  }, [showSettingsModal]);
+
+  useEffect(() => {
+    if (!showSettingsModal) return;
+
+    const onMushafProg = (e: Event) => {
+      const detail = (e as CustomEvent<TextCacheProgress>).detail;
+      if (detail) setMushafDownloadProgress(detail);
+    };
+    const onTafsirProg = (e: Event) => {
+      const detail = (e as CustomEvent<TafsirCacheProgress>).detail;
+      if (detail) setTafsirsDownloadProgress(detail);
+    };
+    const onCacheUpdated = () => {
+      refreshOfflineStatuses();
+    };
+    const onManagerUpdate = () => {
+      const mTask = DownloadManager.getTask('quran-mushaf-text');
+      if (!mTask || (mTask.status !== 'downloading' && mTask.status !== 'pending')) {
+        setMushafDownloadProgress((prev) => (prev?.status === 'downloading' ? null : prev));
+      }
+      const tTask = DownloadManager.getTask('quran-tafsirs-all');
+      if (!tTask || (tTask.status !== 'downloading' && tTask.status !== 'pending')) {
+        setTafsirsDownloadProgress((prev) => (prev?.status === 'downloading' ? null : prev));
+        refreshOfflineStatuses();
+      }
+    };
+
+    window.addEventListener('quran_mushaf_download_progress', onMushafProg);
+    window.addEventListener('quran_tafsir_download_progress', onTafsirProg);
+    window.addEventListener('quran_offline_cache_updated', onCacheUpdated);
+    DownloadManager.on('update', onManagerUpdate);
+
+    return () => {
+      window.removeEventListener('quran_mushaf_download_progress', onMushafProg);
+      window.removeEventListener('quran_tafsir_download_progress', onTafsirProg);
+      window.removeEventListener('quran_offline_cache_updated', onCacheUpdated);
+      DownloadManager.off('update', onManagerUpdate);
+    };
   }, [showSettingsModal]);
 
   const handleAddNewKhatma = () => {
@@ -209,55 +303,124 @@ export const QuranSettingsModal: React.FC = () => {
     }
   };
 
-  const handleDownloadAllText = async () => {
-    if (textCacheStatus.isCached) {
-      setCacheMessage({
-        text: 'المصحف الشريف والتفاسير محملة وموجودة بالفعل بالكامل لديك في الذاكرة وجاهزة للعمل بدون إنترنت. إذا كنت ترغب في إعادة التحميل، يرجى القيام بحذف النسخة الحالية أولاً بالضغط على زر "مسح".',
+  const handleDownloadMushaf = async () => {
+    if (mushafCacheStatus.isExplicitlyCached) {
+      setMushafMessage({
+        text: 'المصحف الشريف (114 سورة و604 صفحة) محمل ومخزن بالكامل لديك وجاهز للعمل بدون إنترنت. يمكنك مسحه لإعادة التحميل.',
         type: 'info'
       });
-      // Clear message after 8 seconds
-      setTimeout(() => setCacheMessage(null), 8000);
+      setTimeout(() => setMushafMessage(null), 7000);
       return;
     }
 
-    setCacheMessage(null);
-    
+    setMushafMessage(null);
+
     DownloadManager.addTask({
-      id: 'quran-text-all',
-      title: 'تحميل المصحف الشريف والتفاسير',
+      id: 'quran-mushaf-text',
+      title: 'تحميل المصحف الشريف كاملاً (114 سورة • 604 صفحة)',
       type: 'quran-text',
       payload: {},
-      totalItems: 1518, // 114 surah + 114 tafsir x 7 + 604 pages + 2 meta
+      totalItems: 720,
       execute: async (task, signal) => {
-        await QuranDataService.downloadAllQuranText((prog) => {
+        await QuranDataService.downloadMushafTextOffline((prog) => {
           DownloadManager.updateProgress(task.id, prog.completed, prog.total, prog.percentage);
-          setTextDownloadProgress(prog);
+          window.dispatchEvent(new CustomEvent('quran_mushaf_download_progress', { detail: prog }));
+          setMushafDownloadProgress(prog);
+
           if (prog.status === 'completed') {
-            setCacheMessage({ text: 'تم تحميل المصحف والتفاسير بنجاح للعمل أوفلاين!', type: 'success' });
-            checkTextCacheStatus();
+            setMushafMessage({
+              text: 'تم تحميل وحفظ المصحف الشريف كاملاً (114 سورة و604 صفحة) بنجاح للعمل أوفلاين!',
+              type: 'success'
+            });
+            refreshOfflineStatuses();
+            window.dispatchEvent(new Event('quran_offline_cache_updated'));
             setTimeout(() => {
-              setTextDownloadProgress(null);
-              setCacheMessage(null);
+              setMushafDownloadProgress(null);
+              setMushafMessage(null);
             }, 5000);
           } else if (prog.status === 'error') {
-            setCacheMessage({ text: prog.error || 'حدث خطأ أثناء تحميل المصحف الشريف.', type: 'error' });
-            checkTextCacheStatus();
+            setMushafMessage({
+              text: prog.error || 'حدث خطأ أثناء تحميل المصحف الشريف.',
+              type: 'error'
+            });
+            refreshOfflineStatuses();
             setTimeout(() => {
-              setTextDownloadProgress(null);
-              setCacheMessage(null);
-            }, 5000);
+              setMushafDownloadProgress(null);
+            }, 4000);
           }
         }, signal);
       }
     });
   };
 
-  const handleDeleteAllTextCache = async () => {
-    if (window.confirm('هل أنت متأكد من حذف النص والتفاسير المحفوظة أوفلاين لتوفير المساحة؟')) {
-      await QuranDataService.deleteTextCache();
-      await checkTextCacheStatus();
-      setCacheMessage({ text: 'تم مسح الملفات المحفوظة أوفلاين بنجاح. يمكنك الآن إعادة التحميل مجدداً.', type: 'info' });
-      setTimeout(() => setCacheMessage(null), 5000);
+  const handleDeleteMushafCache = async () => {
+    if (window.confirm('هل أنت متأكد من مسح نسخة المصحف الشريف المحفوظة في الكاش المؤقت؟ (لن يتأثر قسم التفاسير المحملة)')) {
+      await QuranDataService.deleteMushafTextCache();
+      await refreshOfflineStatuses();
+      window.dispatchEvent(new Event('quran_offline_cache_updated'));
+      setMushafMessage({ text: 'تم مسح نسخة المصحف الشريف المؤقتة بنجاح دون المساس بالتفاسير.', type: 'info' });
+      setTimeout(() => setMushafMessage(null), 5000);
+    }
+  };
+
+  const handleDownloadAllTafsirs = async () => {
+    if (tafsirsCacheStatus.isCached) {
+      setTafsirsMessage({
+        text: 'جميع التفاسير والتراجم الـ 11 (لكل السور الـ 114 والآيات الـ 6,236) محملة ومكتملة بالكامل وجاهزة للعمل بدون إنترنت.',
+        type: 'info'
+      });
+      setTimeout(() => setTafsirsMessage(null), 7000);
+      return;
+    }
+
+    setTafsirsMessage(null);
+    setShowTafsirDetails(true);
+
+    DownloadManager.addTask({
+      id: 'quran-tafsirs-all',
+      title: 'تحميل جميع التفاسير للقرآن كاملاً (11 مفسر • 114 سورة)',
+      type: 'quran-tafsir',
+      payload: {},
+      totalItems: tafsirsCacheStatus.totalSurahs || 1254,
+      execute: async (task, signal) => {
+        await QuranDataService.downloadAllTafsirsOffline((prog) => {
+          DownloadManager.updateProgress(task.id, prog.completed, prog.total, prog.percentage);
+          window.dispatchEvent(new CustomEvent('quran_tafsir_download_progress', { detail: prog }));
+          setTafsirsDownloadProgress(prog);
+
+          if (prog.status === 'completed') {
+            setTafsirsMessage({
+              text: 'تم بحمد الله تحميل جميع التفاسير والتراجم الـ 11 للقرآن الكريم كاملاً (114 سورة و6,236 آية) بنجاح!',
+              type: 'success'
+            });
+            refreshOfflineStatuses();
+            window.dispatchEvent(new Event('quran_offline_cache_updated'));
+            setTimeout(() => {
+              setTafsirsDownloadProgress(null);
+            }, 4500);
+          } else if (prog.status === 'error') {
+            setTafsirsMessage({
+              text: prog.error || 'تعذر إكمال بعض التفاسير. يمكنك الضغط على "استكمال التفاسير الناقصة" للمتابعة.',
+              type: 'error'
+            });
+            refreshOfflineStatuses();
+            window.dispatchEvent(new Event('quran_offline_cache_updated'));
+            setTimeout(() => {
+              setTafsirsDownloadProgress(null);
+            }, 4500);
+          }
+        }, signal);
+      }
+    });
+  };
+
+  const handleDeleteTafsirsCache = async () => {
+    if (window.confirm('هل أنت متأكد من حذف جميع التفاسير والتراجم المحفوظة أوفلاين لتوفير المساحة؟ (لن يتأثر نص المصحف الشريف)')) {
+      await QuranDataService.deleteTafsirsCache();
+      await refreshOfflineStatuses();
+      window.dispatchEvent(new Event('quran_offline_cache_updated'));
+      setTafsirsMessage({ text: 'تم مسح جميع التفاسير المحفوظة أوفلاين بنجاح. يمكنك إعادة تحميلها في أي وقت.', type: 'info' });
+      setTimeout(() => setTafsirsMessage(null), 5000);
     }
   };
 
@@ -290,9 +453,10 @@ export const QuranSettingsModal: React.FC = () => {
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      setCacheMessage({ text: 'تم تصدير النسخة الاحتياطية لجميع البيانات والإعدادات والمحفوظات بنجاح.', type: 'success' });
+      setBackupMessage({ text: 'تم تصدير النسخة الاحتياطية لجميع البيانات والإعدادات والمحفوظات بنجاح.', type: 'success' });
+      setTimeout(() => setBackupMessage(null), 5000);
     } catch (e) {
-      setCacheMessage({ text: 'فشل تصدير النسخة الاحتياطية.', type: 'error' });
+      setBackupMessage({ text: 'فشل تصدير النسخة الاحتياطية.', type: 'error' });
     }
   };
 
@@ -309,13 +473,13 @@ export const QuranSettingsModal: React.FC = () => {
               localStorage.setItem(key, value as string);
             }
           });
-          setCacheMessage({ text: 'تمت استعادة كافة البيانات والإعدادات بنجاح! سيتم إعادة تحميل التطبيق...', type: 'success' });
+          setBackupMessage({ text: 'تمت استعادة كافة البيانات والإعدادات بنجاح! سيتم إعادة تحميل التطبيق...', type: 'success' });
           setTimeout(() => window.location.reload(), 1500);
         } else {
-          setCacheMessage({ text: 'ملف النسخة الاحتياطية غير صالح.', type: 'error' });
+          setBackupMessage({ text: 'ملف النسخة الاحتياطية غير صالح.', type: 'error' });
         }
       } catch (err) {
-        setCacheMessage({ text: 'حدث خطأ أثناء قراءة ملف النسخة الاحتياطية.', type: 'error' });
+        setBackupMessage({ text: 'حدث خطأ أثناء قراءة ملف النسخة الاحتياطية.', type: 'error' });
       }
     };
     reader.readAsText(file);
@@ -764,59 +928,269 @@ export const QuranSettingsModal: React.FC = () => {
             {/* TAB 4: OFFLINE CACHE & BACKUP */}
             {activeTab === 'sync' && (
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-3.5">
-                {/* Offline Cache */}
-                <div className="bg-blue-50/60 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/40 p-3 rounded-xl space-y-2.5 text-right">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <ArrowDownToLine size={18} className="text-blue-600 dark:text-blue-400" />
+                {/* SECTION 1: INDEPENDENT MUSHAF TEXT DOWNLOAD */}
+                <div className="bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/50 p-3.5 rounded-2xl space-y-2.5 text-right">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-600/15 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                        <BookText size={18} />
+                      </div>
                       <div>
-                        <h4 className="font-bold text-xs text-gray-900 dark:text-white">المصحف المدمج وتحميل التفاسير أوفلاين</h4>
-                        <p className="text-[10px] text-gray-400">نص المصحف الشريف كاملاً (604 صفحة و114 سورة) مدمج ويعمل بدون إنترنت تلقائياً، وهذا التحميل يحفظ أمهات التفاسير الثمانية للعمل بدون إنترنت 100%</p>
+                        <h4 className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white">
+                          تحميل المصحف الشريف كاملاً (أوفلاين)
+                        </h4>
+                        <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 leading-relaxed">
+                          نص المصحف الشريف بالرسم العثماني (114 سورة • 604 صفحة) منفصل تماماً عن التفاسير لسرعة التصفح والبحث دون إنترنت.
+                        </p>
                       </div>
                     </div>
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${textCacheStatus.isCached ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
-                      {textCacheStatus.isCached ? 'محمل بالكامل' : `${textCacheStatus.count}/${textCacheStatus.total}`}
+                    <span className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-lg ${
+                      mushafCacheStatus.isExplicitlyCached
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300'
+                        : mushafCacheStatus.isBundledReady
+                        ? 'bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300'
+                    }`}>
+                      {mushafCacheStatus.isExplicitlyCached
+                        ? 'محمل بالكامل ✓'
+                        : mushafCacheStatus.isBundledReady
+                        ? 'جاهز (مدمج)'
+                        : `${mushafCacheStatus.count}/${mushafCacheStatus.total}`}
                     </span>
                   </div>
 
-                  {textDownloadProgress ? (
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[10px] text-gray-500">
-                        <span>جاري التحميل...</span>
-                        <span>{textDownloadProgress.percentage}%</span>
+                  {mushafDownloadProgress?.status === 'downloading' ? (
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex justify-between text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                        <span className="flex items-center gap-1.5">
+                          <Loader2 size={12} className="animate-spin" />
+                          <span>جاري حفظ السور والصفحات ({mushafDownloadProgress.completed}/{mushafDownloadProgress.total})...</span>
+                        </span>
+                        <span className="tabular-nums">{mushafDownloadProgress.percentage}%</span>
                       </div>
-                      <div className="w-full bg-gray-200 dark:bg-gray-700 h-1.5 rounded-full overflow-hidden">
-                        <div className="bg-blue-600 h-full transition-all duration-300" style={{ width: `${textDownloadProgress.percentage}%` }} />
+                      <div className="w-full bg-emerald-100 dark:bg-gray-800 h-2 rounded-full overflow-hidden">
+                        <div
+                          className="bg-emerald-600 h-full transition-all duration-300 rounded-full"
+                          style={{ width: `${mushafDownloadProgress.percentage}%` }}
+                        />
                       </div>
                     </div>
                   ) : (
                     <div className="flex gap-2 pt-1">
                       <button
-                        onClick={handleDownloadAllText}
-                        className="flex-1 py-1.5 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg transition-all flex items-center justify-center gap-1"
+                        type="button"
+                        onClick={handleDownloadMushaf}
+                        className={`flex-1 py-2 px-3 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs ${
+                          mushafCacheStatus.isExplicitlyCached
+                            ? 'bg-emerald-100 hover:bg-emerald-200 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                        }`}
                       >
-                        <ArrowDownToLine size={12} />
-                        <span>تحميل التفاسير أوفلاين</span>
+                        {mushafCacheStatus.isExplicitlyCached ? <CheckCircle2 size={14} /> : <ArrowDownToLine size={14} />}
+                        <span>{mushafCacheStatus.isExplicitlyCached ? 'المصحف محمل بالكامل' : 'تحميل المصحف كاملاً'}</span>
                       </button>
-                      {textCacheStatus.count > 0 && (
+
+                      {(mushafCacheStatus.isExplicitlyCached || mushafCacheStatus.count > 0) && (
                         <button
-                          onClick={handleDeleteAllTextCache}
-                          className="py-1.5 px-2.5 bg-red-50 text-red-600 dark:bg-red-950/30 dark:text-red-400 font-bold text-xs rounded-lg transition-all flex items-center justify-center gap-1"
+                          type="button"
+                          onClick={handleDeleteMushafCache}
+                          className="py-2 px-3 bg-red-50 hover:bg-red-100 text-red-600 dark:bg-red-950/30 dark:hover:bg-red-950/50 dark:text-red-400 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer"
+                          title="مسح نسخة المصحف المؤقتة فقط"
                         >
-                          <Trash2 size={12} />
-                          <span>مسح</span>
+                          <Trash2 size={13} />
+                          <span>مسح المصحف</span>
                         </button>
                       )}
                     </div>
                   )}
 
-                  {cacheMessage && (
-                    <div className={`text-[11px] font-bold p-2.5 rounded-lg border text-right leading-relaxed ${
-                      cacheMessage.type === 'success' ? 'bg-green-50/70 border-green-100 text-green-800 dark:bg-green-950/20 dark:border-green-900/40 dark:text-green-300' :
-                      cacheMessage.type === 'error' ? 'bg-red-50/70 border-red-100 text-red-800 dark:bg-red-950/20 dark:border-red-900/40 dark:text-red-300' :
-                      'bg-blue-50/70 border-blue-100 text-blue-800 dark:bg-blue-950/20 dark:border-blue-900/40 dark:text-blue-300'
+                  {mushafMessage && (
+                    <div className={`text-[11px] font-bold p-2.5 rounded-xl border text-right leading-relaxed ${
+                      mushafMessage.type === 'success' ? 'bg-green-50/80 border-green-200 text-green-800 dark:bg-green-950/30 dark:border-green-900/40 dark:text-green-300' :
+                      mushafMessage.type === 'error' ? 'bg-red-50/80 border-red-200 text-red-800 dark:bg-red-950/30 dark:border-red-900/40 dark:text-red-300' :
+                      'bg-emerald-50/80 border-emerald-200 text-emerald-800 dark:bg-emerald-950/30 dark:border-emerald-900/40 dark:text-emerald-300'
                     }`}>
-                      {cacheMessage.text}
+                      {mushafMessage.text}
+                    </div>
+                  )}
+                </div>
+
+                {/* SECTION 2: INDEPENDENT ALL-SCHOLARS TAFSIR DOWNLOAD */}
+                <div className="bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200/80 dark:border-blue-900/50 p-3.5 rounded-2xl space-y-3 text-right">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-blue-600/15 text-blue-700 dark:text-blue-400 flex items-center justify-center shrink-0">
+                        <Library size={18} />
+                      </div>
+                      <div>
+                        <h4 className="font-bold text-xs sm:text-sm text-gray-900 dark:text-white">
+                          تحميل جميع التفاسير للقرآن كاملاً (11 مفسر ومصدر)
+                        </h4>
+                        <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 leading-relaxed">
+                          يحمل جميع التفاسير والتراجم كاملة لكل السور (114 سورة) ولكل الآيات (6,236 آية) لجميع المفسرين الـ 11 بشكل تفصيلي وسريع للعمل أوفلاين 100%.
+                        </p>
+                      </div>
+                    </div>
+                    <span className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-lg tabular-nums ${
+                      tafsirsCacheStatus.isCached
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-300'
+                        : tafsirsCacheStatus.completedSurahs > 0
+                        ? 'bg-blue-100 text-blue-800 dark:bg-blue-900/60 dark:text-blue-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300'
+                    }`}>
+                      {tafsirsCacheStatus.isCached
+                        ? 'مكتمل 11/11 ✓'
+                        : `${tafsirsCacheStatus.completedScholars}/11 مفسر`}
+                    </span>
+                  </div>
+
+                  {tafsirsDownloadProgress?.status === 'downloading' ? (
+                    <div className="space-y-2 pt-1 bg-white/70 dark:bg-gray-900/60 p-2.5 rounded-xl border border-blue-100 dark:border-blue-900/40">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-blue-700 dark:text-blue-300 gap-2">
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Loader2 size={13} className="animate-spin shrink-0" />
+                          <span className="truncate">جاري تحميل: {tafsirsDownloadProgress.currentScholarName}</span>
+                        </span>
+                        <span className="tabular-nums shrink-0">{tafsirsDownloadProgress.percentage}%</span>
+                      </div>
+                      <div className="w-full bg-blue-100 dark:bg-gray-800 h-2 rounded-full overflow-hidden">
+                        <div
+                          className="bg-blue-600 h-full transition-all duration-300 rounded-full"
+                          style={{ width: `${tafsirsDownloadProgress.percentage}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-gray-500 dark:text-gray-400 font-semibold tabular-nums">
+                        <span>المفسرين المكتملين: {tafsirsDownloadProgress.completedScholars} / {tafsirsDownloadProgress.totalScholars}</span>
+                        <span>السور: {tafsirsDownloadProgress.completed} / {tafsirsDownloadProgress.total} سورة</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleDownloadAllTafsirs}
+                        className={`flex-1 py-2 px-3 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-xs ${
+                          tafsirsCacheStatus.isCached
+                            ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            : 'bg-blue-600 hover:bg-blue-700 text-white'
+                        }`}
+                      >
+                        {tafsirsCacheStatus.isCached ? <CheckCircle2 size={14} /> : <ArrowDownToLine size={14} />}
+                        <span>
+                          {tafsirsCacheStatus.isCached
+                            ? 'كل التفاسير محملة بالكامل (11/11)'
+                            : tafsirsCacheStatus.completedSurahs > 0
+                            ? 'استكمال تحميل التفاسير الناقصة'
+                            : 'تحميل كل التفاسير كاملة'}
+                        </span>
+                      </button>
+
+                      {tafsirsCacheStatus.completedSurahs > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleDeleteTafsirsCache}
+                          className="py-2 px-3 bg-red-50 hover:bg-red-100 text-red-600 dark:bg-red-950/30 dark:hover:bg-red-950/50 dark:text-red-400 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer"
+                          title="مسح التفاسير المحفوظة فقط"
+                        >
+                          <Trash2 size={13} />
+                          <span>مسح التفاسير</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Per-Scholar Detailed Progress Accordion */}
+                  {(() => {
+                    const scholarsList =
+                      tafsirsDownloadProgress?.scholars && tafsirsDownloadProgress.scholars.length > 0
+                        ? tafsirsDownloadProgress.scholars
+                        : tafsirsCacheStatus.scholars;
+                    if (!scholarsList || scholarsList.length === 0) return null;
+
+                    const doneCount = scholarsList.filter((s) => s.completedSurahs >= 114).length;
+
+                    return (
+                      <div className="border-t border-blue-200/70 dark:border-blue-900/40 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowTafsirDetails((prev) => !prev)}
+                          className="w-full flex items-center justify-between text-[11px] font-bold text-blue-900 dark:text-blue-200 py-1 px-1.5 rounded-lg hover:bg-blue-100/60 dark:hover:bg-blue-900/30 transition-colors cursor-pointer"
+                        >
+                          <span>تفاصيل المفسرين الـ 11 ({doneCount}/11 مكتمل — 114 سورة لكل مفسر)</span>
+                          {showTafsirDetails ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                        </button>
+
+                        {showTafsirDetails && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-2 max-h-56 overflow-y-auto custom-scrollbar pr-0.5">
+                            {scholarsList.map((scholar) => {
+                              const pct = Math.round((scholar.completedSurahs / (scholar.totalSurahs || 114)) * 100);
+                              const isDone = scholar.completedSurahs >= 114;
+                              const isDownloadingScholar = scholar.status === 'downloading';
+                              const isError = scholar.status === 'error' && !isDone;
+
+                              return (
+                                <div
+                                  key={scholar.id}
+                                  className={`p-2 rounded-xl border text-right transition-all ${
+                                    isDone
+                                      ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200/80 dark:border-emerald-800/50'
+                                      : isDownloadingScholar
+                                      ? 'bg-white dark:bg-gray-900 border-blue-400 dark:border-blue-600 shadow-xs'
+                                      : isError
+                                      ? 'bg-red-50/70 dark:bg-red-950/20 border-red-200 dark:border-red-800/50'
+                                      : 'bg-white/80 dark:bg-gray-900/60 border-blue-100 dark:border-gray-800'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-1.5 mb-1">
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-[11px] font-bold text-gray-900 dark:text-white truncate">
+                                        {scholar.name}
+                                      </p>
+                                      <p className="text-[9px] text-gray-400 truncate">{scholar.author}</p>
+                                    </div>
+                                    <span className={`shrink-0 flex items-center gap-1 text-[10px] font-bold tabular-nums ${
+                                      isDone
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : isDownloadingScholar
+                                        ? 'text-blue-600 dark:text-blue-400'
+                                        : isError
+                                        ? 'text-red-600 dark:text-red-400'
+                                        : 'text-gray-500 dark:text-gray-400'
+                                    }`}>
+                                      {isDone && <CheckCircle2 size={11} />}
+                                      {isDownloadingScholar && <Loader2 size={11} className="animate-spin" />}
+                                      {isError && <AlertCircle size={11} />}
+                                      <span>{scholar.completedSurahs}/114</span>
+                                    </span>
+                                  </div>
+                                  <div className="w-full h-1 bg-gray-200 dark:bg-gray-800 rounded-full overflow-hidden">
+                                    <div
+                                      className={`h-full transition-all duration-300 ${
+                                        isDone
+                                          ? 'bg-emerald-500'
+                                          : isError
+                                          ? 'bg-red-500'
+                                          : 'bg-blue-500'
+                                      }`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {tafsirsMessage && (
+                    <div className={`text-[11px] font-bold p-2.5 rounded-xl border text-right leading-relaxed ${
+                      tafsirsMessage.type === 'success' ? 'bg-green-50/80 border-green-200 text-green-800 dark:bg-green-950/30 dark:border-green-900/40 dark:text-green-300' :
+                      tafsirsMessage.type === 'error' ? 'bg-red-50/80 border-red-200 text-red-800 dark:bg-red-950/30 dark:border-red-900/40 dark:text-red-300' :
+                      'bg-blue-50/80 border-blue-200 text-blue-800 dark:bg-blue-950/30 dark:border-blue-900/40 dark:text-blue-300'
+                    }`}>
+                      {tafsirsMessage.text}
                     </div>
                   )}
                 </div>
@@ -845,6 +1219,16 @@ export const QuranSettingsModal: React.FC = () => {
                       <input type="file" accept=".json" onChange={handleImportBackup} className="hidden" />
                     </label>
                   </div>
+
+                  {backupMessage && (
+                    <div className={`text-[11px] font-bold p-2.5 rounded-lg border text-right leading-relaxed ${
+                      backupMessage.type === 'success' ? 'bg-green-50/70 border-green-100 text-green-800 dark:bg-green-950/20 dark:border-green-900/40 dark:text-green-300' :
+                      backupMessage.type === 'error' ? 'bg-red-50/70 border-red-100 text-red-800 dark:bg-red-950/20 dark:border-red-900/40 dark:text-red-300' :
+                      'bg-amber-50/70 border-amber-100 text-amber-800 dark:bg-amber-950/20 dark:border-amber-900/40 dark:text-amber-300'
+                    }`}>
+                      {backupMessage.text}
+                    </div>
+                  )}
                 </div>
               </motion.div>
             )}

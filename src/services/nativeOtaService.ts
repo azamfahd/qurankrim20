@@ -35,6 +35,27 @@ function emitOtaProgress(version: string, progress: number, statusText: string):
   });
 }
 
+export function subscribeToOtaProgress(cb: OtaProgressCallback): () => void {
+  progressSubscribers.add(cb);
+  return () => {
+    progressSubscribers.delete(cb);
+  };
+}
+
+export function getLastOtaProgress(version?: string): { version: string; progress: number; statusText: string } | null {
+  if (!lastOtaProgress) return null;
+  if (version && lastOtaProgress.version !== String(version).replace(/^v/i, '').trim()) {
+    return null;
+  }
+  return lastOtaProgress;
+}
+
+export function isOtaDownloadInFlight(version?: string): boolean {
+  if (!inFlightOtaDownload) return false;
+  if (!version) return true;
+  return inFlightOtaDownload.version === String(version).replace(/^v/i, '').trim();
+}
+
 /**
  * Checks whether the native @capgo/capacitor-updater plugin is compiled into this APK.
  */
@@ -169,14 +190,34 @@ export async function downloadAndStageOtaUpdate(
         emitOtaProgress(cleanVersion, pct, `جاري تحميل الميزات الجديدة (${Math.round(event.percent || 0)}%)...`);
       });
 
-      const cacheSafeUrl = otaUrl.includes('?') ? `${otaUrl}&v=${encodeURIComponent(cleanVersion)}` : `${otaUrl}?v=${encodeURIComponent(cleanVersion)}`;
-      const downloaded = await CapacitorUpdater.download({
-        url: cacheSafeUrl,
-        version: cleanVersion,
-      });
+      const NETLIFY_OTA_MIRROR = 'https://qurankrim20.netlify.app/ota-bundle.zip';
+      const candidateUrls = Array.from(
+        new Set([
+          otaUrl,
+          otaUrl.includes('?') ? `${otaUrl}&v=${encodeURIComponent(cleanVersion)}` : `${otaUrl}?v=${encodeURIComponent(cleanVersion)}`,
+          NETLIFY_OTA_MIRROR
+        ])
+      );
+
+      let downloaded: BundleInfo | null = null;
+      let lastDownloadErr: any = null;
+      for (const candidateUrl of candidateUrls) {
+        try {
+          downloaded = await CapacitorUpdater.download({
+            url: candidateUrl,
+            version: cleanVersion,
+          });
+          if (downloaded?.id && downloaded.status !== 'error') {
+            break;
+          }
+        } catch (err) {
+          lastDownloadErr = err;
+        }
+      }
 
       if (!downloaded?.id || downloaded.status === 'error') {
-        return { success: false, error: 'تعذر فك ضغط أو التحقق من حزمة التحديث.' };
+        const reason = lastDownloadErr?.message ? ` (${lastDownloadErr.message})` : '';
+        return { success: false, error: `تعذر تنزيل أو فك ضغط حزمة التحديث الهوائي${reason}.` };
       }
 
       emitOtaProgress(cleanVersion, 96, 'تجهيز الحزمة للتفعيل الآمن...');

@@ -24,13 +24,16 @@ const releaseVersion = process.env.RELEASE_VERSION || pkg.version || '1.1.42';
 const [major, minor, patch] = releaseVersion.split('.').map(n => parseInt(n || '0', 10));
 const versionCode = (major * 10000) + (minor * 100) + (patch * 10) + runNumber;
 
-// Preserve minimum compatible native shell versionCode across pure JS/UI OTA updates;
-// first OTA-enabled build (when existingData.minNativeVersionCode is absent) anchors to its versionCode.
+// Preserve minimum compatible native shell versionCode across pure JS/UI OTA updates,
+// while ensuring older APKs upgrade once to the v1+v2+v3 signed native shell (baseline 10596+).
+const NATIVE_SHELL_BASELINE_CODE = 10596;
 const envMinNative = parseInt(process.env.MIN_NATIVE_VERSION_CODE || '', 10);
 const existingMinNative = Number(existingData.minNativeVersionCode);
 const minNativeVersionCode = Number.isSafeInteger(envMinNative) && envMinNative > 0
   ? envMinNative
-  : (Number.isSafeInteger(existingMinNative) && existingMinNative > 0 ? existingMinNative : versionCode);
+  : (Number.isSafeInteger(existingMinNative) && existingMinNative >= NATIVE_SHELL_BASELINE_CODE
+      ? existingMinNative
+      : versionCode);
 
 const apkPath = path.join(publicDir, 'app-release.apk');
 let sizeFormatted = existingData.sizeFormatted || '';

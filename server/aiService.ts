@@ -322,25 +322,18 @@ export class ServerAIService {
     contents.push({ role: 'user', parts: [{ text: `${userMessage}\n\n${styleReminder}` }] });
 
     const normalizeModel = (m?: string) => {
-      if (!m) return 'gemini-3.8-flash';
+      if (!m) return 'gemini-3-flash-preview';
+      if (m.includes('lite')) return 'gemini-3.1-flash-lite-preview';
       if (m.includes('pro')) return 'gemini-3.1-pro-preview';
-      if (m.includes('3.7')) return 'gemini-3.7-flash';
-      if (m.includes('3.6')) return 'gemini-3.6-flash';
-      if (m.includes('3.5')) return 'gemini-3.5-flash';
-      if (m.includes('lite')) return 'gemini-3.1-flash-lite';
-      return 'gemini-3.8-flash';
+      if (m === 'gemini-3-flash-preview' || m === 'gemini-3.1-flash-lite-preview') return m;
+      return 'gemini-3-flash-preview';
     };
 
     const requestedModel = normalizeModel(settings.model);
-    // Build resilient, deduplicated candidate models list with valid SDK models
     const candidateModels = Array.from(new Set([
       requestedModel,
-      'gemini-3.8-flash',
-      'gemini-3.7-flash',
-      'gemini-3.6-flash',
-      'gemini-3.5-flash',
-      'gemini-3.1-flash-lite',
-      'gemini-flash-latest',
+      'gemini-3-flash-preview',
+      'gemini-3.1-flash-lite-preview',
       'gemini-3.1-pro-preview'
     ]));
 
@@ -362,11 +355,23 @@ export class ServerAIService {
           };
         }
 
-        const response: GenerateContentResponse = await ai.models.generateContent({
-          model: modelName,
-          contents,
-          config: modelConfig,
-        });
+        const generateWithTimeout = (cfg: any, timeoutMs: number): Promise<GenerateContentResponse> => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          return Promise.race([
+            ai.models.generateContent({
+              model: modelName,
+              contents,
+              config: cfg,
+            }).finally(() => {
+              if (timer) clearTimeout(timer);
+            }),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error(`MODEL_TIMEOUT_${timeoutMs}MS`)), timeoutMs);
+            }),
+          ]);
+        };
+
+        const response: GenerateContentResponse = await generateWithTimeout(modelConfig, 22000);
 
         if (response && response.text) {
           const parsed = this.cleanAndParseJSON(response.text);
@@ -381,9 +386,13 @@ export class ServerAIService {
       } catch (err: any) {
         lastError = err;
         const errMsg = err?.message || String(err);
-        
-        // If API key is rejected immediately, no need to retry with other models
-        if (errMsg.includes("API key not valid") || err?.status === 400 || err?.status === 403 || errMsg.includes("API_KEY_INVALID") || errMsg.includes("API key")) {
+
+        // Only abort immediately when the API key itself is invalid/rejected
+        if (
+          err?.status === 403 ||
+          errMsg.includes("API key not valid") ||
+          errMsg.includes("API_KEY_INVALID")
+        ) {
           return {
             success: false,
             error: "INVALID_API_KEY",
@@ -393,7 +402,7 @@ export class ServerAIService {
 
         // Handle 503 high demand with a quick retry before moving to next candidate
         if (err?.status === 503 || errMsg.includes("503") || errMsg.includes("UNAVAILABLE") || errMsg.includes("high demand")) {
-          await new Promise(r => setTimeout(r, 500));
+          await new Promise(r => setTimeout(r, 400));
           try {
             const retryConfig: any = {
               systemInstruction,
@@ -404,11 +413,19 @@ export class ServerAIService {
             if (modelName.includes('pro')) {
               retryConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
             }
-            const retryRes = await ai.models.generateContent({
-              model: modelName,
-              contents,
-              config: retryConfig,
-            });
+            let retryTimer: ReturnType<typeof setTimeout> | undefined;
+            const retryRes = await Promise.race([
+              ai.models.generateContent({
+                model: modelName,
+                contents,
+                config: retryConfig,
+              }).finally(() => {
+                if (retryTimer) clearTimeout(retryTimer);
+              }),
+              new Promise<never>((_, reject) => {
+                retryTimer = setTimeout(() => reject(new Error("MODEL_RETRY_TIMEOUT")), 15000);
+              }),
+            ]);
             if (retryRes && retryRes.text) {
               const parsed = this.cleanAndParseJSON(retryRes.text);
               return {
@@ -419,12 +436,12 @@ export class ServerAIService {
                 }
               };
             }
-          } catch (retryErr) {
+          } catch {
             // Proceed to next model silently
           }
         }
 
-        console.info(`[ServerAIService] Model ${modelName} temporary issue, seamlessly switching to next model...`);
+        console.info(`[ServerAIService] Model ${modelName} temporary issue (${errMsg.slice(0, 120)}), switching to next model...`);
         continue;
       }
     }

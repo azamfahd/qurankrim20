@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Play, Pause, Copy, Check, Info, Sparkles, BookHeart, Share2, WifiOff, Bookmark as BookmarkIcon, Lightbulb, BookOpen, CheckCircle2, Headphones } from 'lucide-react';
+import { Play, Pause, Copy, Check, Info, Sparkles, BookHeart, Share2, WifiOff, Bookmark as BookmarkIcon, Lightbulb, BookOpen, CheckCircle2, Headphones, Loader2 } from 'lucide-react';
 import { QuranResponse, Verse, Bookmark } from '../types';
 import { normalizeReciterId, getReciterName } from '../utils/quranAudio';
-import { AudioCacheService } from '../quran-platform/services/audioCacheService';
+import { AyahAudioCacheService } from '../quran-platform/services/ayahAudioCacheService';
 import { playSurahAyahSegment, AyahSegmentPlaybackHandle } from '../quran-platform/services/surahSegmentAudio';
 import { motion } from 'framer-motion';
 
@@ -125,6 +125,7 @@ const VerseSection: React.FC<{
   onOpenQuran?: (surah?: number, ayah?: number, view?: any) => void;
 }> = ({ verse, index, isOnline, isBookmarked, onToggleBookmark, reciter, sizeClass = 'reading-size-comfortable', onShowToast, onOpenQuran }) => {
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [isCached, setIsCached] = useState(false);
   const [activeTab, setActiveTab] = useState<'tafsir' | 'tadabbur'>('tafsir');
   const segmentHandleRef = useRef<AyahSegmentPlaybackHandle | null>(null);
@@ -172,16 +173,21 @@ const VerseSection: React.FC<{
   useEffect(() => {
     let isMounted = true;
     setIsPlaying(false);
+    setIsLoadingAudio(false);
     if (segmentHandleRef.current) {
       segmentHandleRef.current.stop();
       segmentHandleRef.current = null;
     }
 
     const checkCache = async () => {
-      if (verse.surahNumber) {
+      if (verse.surahNumber && verse.ayahNumber) {
         try {
-          const st = await AudioCacheService.getFullSurahOfflineStatus(activeReciter, verse.surahNumber);
-          if (isMounted) setIsCached(st.isDownloaded);
+          const cached = await AyahAudioCacheService.isAyahCachedLocally(
+            activeReciter,
+            verse.surahNumber,
+            verse.ayahNumber
+          );
+          if (isMounted) setIsCached(cached);
         } catch {
           if (isMounted) setIsCached(false);
         }
@@ -190,8 +196,37 @@ const VerseSection: React.FC<{
       }
     };
     checkCache();
+
+    const handleAyahCacheChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ reciterId?: string; surahNumber?: number; ayahNumber?: number; cached?: boolean }>).detail;
+      if (
+        detail &&
+        detail.reciterId === activeReciter &&
+        detail.surahNumber === verse.surahNumber &&
+        detail.ayahNumber === verse.ayahNumber
+      ) {
+        if (detail.cached) {
+          setIsCached(true);
+        } else {
+          void checkCache();
+        }
+      }
+    };
+
+    const handleSurahCacheChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ reciterId?: string; surahNumber?: number }>).detail;
+      if (detail && detail.reciterId === activeReciter && detail.surahNumber === verse.surahNumber) {
+        void checkCache();
+      }
+    };
+
+    window.addEventListener('quran_ayah_cache_changed', handleAyahCacheChanged);
+    window.addEventListener('quran_full_surah_cache_changed', handleSurahCacheChanged);
+
     return () => {
       isMounted = false;
+      window.removeEventListener('quran_ayah_cache_changed', handleAyahCacheChanged);
+      window.removeEventListener('quran_full_surah_cache_changed', handleSurahCacheChanged);
       if (segmentHandleRef.current) {
         segmentHandleRef.current.stop();
         segmentHandleRef.current = null;
@@ -200,6 +235,16 @@ const VerseSection: React.FC<{
   }, [verse, activeReciter]);
 
   const toggleAudio = async () => {
+    if (isLoadingAudio) {
+      if (segmentHandleRef.current) {
+        segmentHandleRef.current.stop();
+        segmentHandleRef.current = null;
+      }
+      setIsLoadingAudio(false);
+      setIsPlaying(false);
+      return;
+    }
+
     if (isPlaying) {
       if (segmentHandleRef.current) {
         segmentHandleRef.current.pause();
@@ -223,20 +268,24 @@ const VerseSection: React.FC<{
       return;
     }
 
-    setIsPlaying(true);
+    setIsLoadingAudio(!isCached);
+    setIsPlaying(isCached);
     segmentHandleRef.current = playSurahAyahSegment({
       surahNumber: verse.surahNumber,
       ayahNumber: verse.ayahNumber,
       reciterId: activeReciter,
       onStart: () => {
+        setIsLoadingAudio(false);
         setIsPlaying(true);
       },
       onEnded: () => {
         segmentHandleRef.current = null;
+        setIsLoadingAudio(false);
         setIsPlaying(false);
       },
       onError: (msg) => {
         segmentHandleRef.current = null;
+        setIsLoadingAudio(false);
         setIsPlaying(false);
         onShowToast(msg || 'تعذر تشغيل التلاوة الصوتية حالياً', 'error');
       }
@@ -274,6 +323,15 @@ const VerseSection: React.FC<{
              <Headphones size={11} className="text-amber-700" />
              <span className="truncate max-w-[130px] sm:max-w-[200px]">{reciterDisplayName}</span>
           </div>
+          {isCached && (
+            <span
+              className="flex items-center gap-1 text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-200/90"
+              title="الآية محفوظة محلياً وتعمل فوراً دون إعادة تحميل"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+              <span>محفوظة</span>
+            </span>
+          )}
         </div>
         
         {/* Compact Action Toolbar */}
@@ -315,13 +373,15 @@ const VerseSection: React.FC<{
            >
              {(!isOnline && !isCached) ? (
                <WifiOff size={13} />
+             ) : isLoadingAudio ? (
+               <Loader2 size={13} className="animate-spin" />
              ) : isPlaying ? (
                <Pause size={13} />
              ) : (
                <>
                  <Play size={13} fill="currentColor" className="ml-0.5" />
                  {isCached && (
-                   <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-500 border border-white" title="محفوظة للاستماع دون اتصال" />
+                   <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-500 border border-white" title="محفوظة للاستماع الفوري دون اتصال" />
                  )}
                </>
              )}
@@ -429,6 +489,15 @@ export const ResultCard = React.memo<{
   // Default is 'reading-size-comfortable' (حجم نص متوسط، أنيق ومريح للقراءة)
   const [readingSize, setReadingSize] = useState<'reading-size-compact' | 'reading-size-comfortable' | 'reading-size-large'>('reading-size-comfortable');
 
+  // Smart deduplicated background pre-warming for top verses so first tap is near-instant
+  useEffect(() => {
+    if (!isOnline || !data?.verses || data.verses.length === 0) return;
+    const effectiveReciter = normalizeReciterId(reciter || getStoredSettingsReciter());
+    const timer = setTimeout(() => {
+      void AyahAudioCacheService.prewarmVerses(effectiveReciter, data.verses || [], 3);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [data?.verses, reciter, isOnline]);
 
   return (
     <div className="w-full h-full mx-auto px-0 sm:px-1 flex flex-col flex-1 pb-4">

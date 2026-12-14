@@ -1,7 +1,8 @@
 import React from 'react';
-import { X, Bookmark as BookmarkIcon, Trash2, Calendar, Play, Pause, Copy, Share2, WifiOff, BookOpen } from 'lucide-react';
+import { X, Bookmark as BookmarkIcon, Trash2, Calendar, Play, Pause, Copy, Share2, WifiOff, BookOpen, Loader2, Headphones } from 'lucide-react';
 import { Bookmark } from '../types';
-import { normalizeReciterId } from '../utils/quranAudio';
+import { normalizeReciterId, getReciterName } from '../utils/quranAudio';
+import { AyahAudioCacheService } from '../quran-platform/services/ayahAudioCacheService';
 import { playSurahAyahSegment, AyahSegmentPlaybackHandle } from '../quran-platform/services/surahSegmentAudio';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -40,6 +41,8 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
   onOpenQuran
 }) => {
   const [playingId, setPlayingId] = React.useState<string | null>(null);
+  const [loadingId, setLoadingId] = React.useState<string | null>(null);
+  const [cachedCoords, setCachedCoords] = React.useState<Set<string>>(() => new Set());
   const segmentHandleRef = React.useRef<AyahSegmentPlaybackHandle | null>(null);
   const [currentReciter, setCurrentReciter] = React.useState<string>(() => {
     return reciter || getStoredSettingsReciter();
@@ -74,33 +77,97 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
   }, []);
 
   const activeReciter = normalizeReciterId(currentReciter);
+  const reciterDisplayName = getReciterName(activeReciter);
 
   React.useEffect(() => {
-    if (!isOpen && segmentHandleRef.current) {
-      segmentHandleRef.current.stop();
-      segmentHandleRef.current = null;
+    if (!isOpen) {
+      if (segmentHandleRef.current) {
+        segmentHandleRef.current.stop();
+        segmentHandleRef.current = null;
+      }
       setPlayingId(null);
+      setLoadingId(null);
+      return;
     }
+
+    let isMounted = true;
+    const refreshCachedSet = async () => {
+      try {
+        const coords = await AyahAudioCacheService.getCachedCoordinatesSet(
+          activeReciter,
+          bookmarks.map((b) => b.verse)
+        );
+        if (isMounted) setCachedCoords(coords);
+      } catch {}
+    };
+
+    void refreshCachedSet();
+
+    let prewarmTimer: ReturnType<typeof setTimeout> | null = null;
+    if (isOnline && bookmarks.length > 0) {
+      prewarmTimer = setTimeout(() => {
+        void AyahAudioCacheService.prewarmVerses(
+          activeReciter,
+          bookmarks.map((b) => b.verse),
+          3
+        );
+      }, 220);
+    }
+
+    const handleAyahCacheChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ reciterId?: string; surahNumber?: number; ayahNumber?: number; cached?: boolean }>).detail;
+      if (detail && detail.reciterId === activeReciter && detail.surahNumber && detail.ayahNumber) {
+        if (detail.cached) {
+          setCachedCoords((prev) => {
+            const next = new Set(prev);
+            next.add(`${detail.surahNumber}_${detail.ayahNumber}`);
+            return next;
+          });
+        } else {
+          void refreshCachedSet();
+        }
+      }
+    };
+
+    const handleSurahCacheChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ reciterId?: string }>).detail;
+      if (detail && detail.reciterId === activeReciter) {
+        void refreshCachedSet();
+      }
+    };
+
+    window.addEventListener('quran_ayah_cache_changed', handleAyahCacheChanged);
+    window.addEventListener('quran_full_surah_cache_changed', handleSurahCacheChanged);
+
     return () => {
+      isMounted = false;
+      if (prewarmTimer) clearTimeout(prewarmTimer);
+      window.removeEventListener('quran_ayah_cache_changed', handleAyahCacheChanged);
+      window.removeEventListener('quran_full_surah_cache_changed', handleSurahCacheChanged);
       if (segmentHandleRef.current) {
         segmentHandleRef.current.stop();
         segmentHandleRef.current = null;
       }
     };
-  }, [isOpen]);
+  }, [isOpen, bookmarks, activeReciter, isOnline]);
 
   const toggleAudio = (bookmark: Bookmark) => {
-    if (!isOnline) {
+    const surahNum = bookmark.verse.surahNumber;
+    const ayahNum = bookmark.verse.ayahNumber;
+    const isItemCached = Boolean(surahNum && ayahNum && cachedCoords.has(`${surahNum}_${ayahNum}`));
+
+    if (!isOnline && !isItemCached) {
       onShowToast("عذراً، التشغيل الصوتي يتطلب اتصالاً بالإنترنت.", 'info');
       return;
     }
 
-    if (playingId === bookmark.id) {
+    if (playingId === bookmark.id || loadingId === bookmark.id) {
       if (segmentHandleRef.current) {
         segmentHandleRef.current.stop();
         segmentHandleRef.current = null;
       }
       setPlayingId(null);
+      setLoadingId(null);
       return;
     }
 
@@ -109,24 +176,29 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
       segmentHandleRef.current = null;
     }
 
-    const surahNum = bookmark.verse.surahNumber;
-    const ayahNum = bookmark.verse.ayahNumber;
     if (!surahNum || !ayahNum) {
       onShowToast("عذراً، لم نتمكن من العثور على رابط التلاوة لهذا القارئ.", 'error');
       return;
     }
 
-    setPlayingId(bookmark.id);
+    setLoadingId(isItemCached ? null : bookmark.id);
+    setPlayingId(isItemCached ? bookmark.id : null);
     segmentHandleRef.current = playSurahAyahSegment({
       surahNumber: surahNum,
       ayahNumber: ayahNum,
       reciterId: activeReciter,
+      onStart: () => {
+        setLoadingId(null);
+        setPlayingId(bookmark.id);
+      },
       onEnded: () => {
         segmentHandleRef.current = null;
+        setLoadingId(null);
         setPlayingId(null);
       },
       onError: (msg) => {
         segmentHandleRef.current = null;
+        setLoadingId(null);
         setPlayingId(null);
         onShowToast(msg || "عذراً، فشل تحميل التلاوة. قد يكون الرابط غير متاح حالياً.", 'error');
       }
@@ -188,7 +260,13 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
                 <div className="w-10 h-10 rounded-full bg-[var(--color-primary)] text-white flex items-center justify-center shadow-md">
                   <BookmarkIcon size={20} />
                 </div>
-                <h2 className="text-xl font-bold text-[var(--color-primary-dark)]">الآيات المحفوظة</h2>
+                <div>
+                  <h2 className="text-xl font-bold text-[var(--color-primary-dark)]">الآيات المحفوظة</h2>
+                  <p className="text-[11px] text-gray-500 flex items-center gap-1 mt-0.5">
+                    <Headphones size={11} className="text-[var(--color-primary)]" />
+                    <span>{reciterDisplayName}</span>
+                  </p>
+                </div>
               </div>
               <button 
                 onClick={onClose} 
@@ -216,7 +294,15 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
               ) : (
                 <div className="flex flex-col gap-6">
                   <AnimatePresence>
-                    {bookmarks.map((bookmark, index) => (
+                    {bookmarks.map((bookmark, index) => {
+                      const isItemCached = Boolean(
+                        bookmark.verse.surahNumber &&
+                          bookmark.verse.ayahNumber &&
+                          cachedCoords.has(`${bookmark.verse.surahNumber}_${bookmark.verse.ayahNumber}`)
+                      );
+                      const isItemLoading = loadingId === bookmark.id;
+                      const isItemPlaying = playingId === bookmark.id;
+                      return (
                       <motion.div 
                         key={bookmark.id || `${bookmark.verse?.surahNumber || 0}_${bookmark.verse?.ayahNumber || 0}_${bookmark.dateAdded || index}`}
                         initial={{ opacity: 0, y: 20 }}
@@ -226,10 +312,18 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
                         className="bg-white rounded-2xl p-6 shadow-sm border border-gray-100 relative group hover:shadow-md transition-shadow"
                       >
                         <div className="flex justify-between items-start mb-6">
-                          <div className="bg-[var(--color-primary-light)] text-[var(--color-primary-dark)] px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-2 border border-[var(--color-border)]">
-                            <span>سورة {bookmark.verse.surahName}</span>
-                            <span className="text-[var(--color-accent)] opacity-50">|</span>
-                            <span>الآية {bookmark.verse.ayahNumber}</span>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <div className="bg-[var(--color-primary-light)] text-[var(--color-primary-dark)] px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-2 border border-[var(--color-border)]">
+                              <span>سورة {bookmark.verse.surahName}</span>
+                              <span className="text-[var(--color-accent)] opacity-50">|</span>
+                              <span>الآية {bookmark.verse.ayahNumber}</span>
+                            </div>
+                            {isItemCached && (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                                <span>محفوظة محلياً</span>
+                              </span>
+                            )}
                           </div>
                           <button 
                             onClick={() => onRemoveBookmark(bookmark.id)}
@@ -277,16 +371,30 @@ export const BookmarksModal: React.FC<BookmarksModalProps> = ({
                             </button>
                             <button 
                               onClick={() => toggleAudio(bookmark)}
-                              disabled={!isOnline}
-                              className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${playingId === bookmark.id ? 'bg-[var(--color-primary)] text-white shadow-md' : 'text-gray-500 hover:text-[var(--color-primary)] hover:bg-[var(--color-primary-light)]'}`}
-                              title="استماع"
+                              disabled={!isOnline && !isItemCached}
+                              className={`relative w-9 h-9 rounded-full flex items-center justify-center transition-colors ${isItemPlaying || isItemLoading ? 'bg-[var(--color-primary)] text-white shadow-md' : 'text-gray-500 hover:text-[var(--color-primary)] hover:bg-[var(--color-primary-light)]'}`}
+                              title={isItemCached ? `استماع فوري (محفوظة بصوت ${reciterDisplayName})` : (isOnline ? `استماع بصوت ${reciterDisplayName}` : 'يتطلب اتصالاً بالإنترنت')}
                             >
-                              {isOnline ? (playingId === bookmark.id ? <Pause size={16} /> : <Play size={16} fill="currentColor" />) : <WifiOff size={16} />}
+                              {(!isOnline && !isItemCached) ? (
+                                <WifiOff size={16} />
+                              ) : isItemLoading ? (
+                                <Loader2 size={16} className="animate-spin" />
+                              ) : isItemPlaying ? (
+                                <Pause size={16} />
+                              ) : (
+                                <>
+                                  <Play size={16} fill="currentColor" />
+                                  {isItemCached && (
+                                    <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 border border-white" />
+                                  )}
+                                </>
+                              )}
                             </button>
                           </div>
                         </div>
                       </motion.div>
-                    ))}
+                      );
+                    })}
                   </AnimatePresence>
                 </div>
               )}

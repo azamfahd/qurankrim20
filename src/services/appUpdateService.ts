@@ -58,6 +58,35 @@ export interface UpdateCheckResult {
   details: AppVersionInfo | null;
 }
 
+export type ApkDownloadStatus =
+  | 'idle'
+  | 'downloading'
+  | 'ready'
+  | 'permission_required'
+  | 'installing'
+  | 'error'
+  | 'cancelled';
+
+export interface ApkDownloadState {
+  status: ApkDownloadStatus;
+  url: string;
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  error?: string;
+  canInstall?: boolean;
+}
+
+interface NativeApkUpdaterBridge {
+  isAvailable?: () => boolean;
+  startDownload: (url: string, autoInstall: boolean) => void;
+  cancelDownload: () => void;
+  installApk: () => void;
+  canRequestPackageInstalls: () => boolean;
+  openInstallPermissionSettings: () => void;
+  getStateJson: () => string;
+}
+
 export class AppUpdateService {
   private static readonly VERSION_ENDPOINTS = [
     `${PUBLISHED_DOMAIN_URL}/version.json`,
@@ -404,6 +433,11 @@ export class AppUpdateService {
         } catch {}
       }
 
+      try {
+        await fetch('/index.html', { cache: 'reload' }).catch(() => {});
+        await fetch('/', { cache: 'reload' }).catch(() => {});
+      } catch {}
+
       if ('serviceWorker' in navigator) {
         try {
           const reg = await navigator.serviceWorker.getRegistration();
@@ -433,11 +467,93 @@ export class AppUpdateService {
     }
   }
 
+  private static getNativeApkBridge(): NativeApkUpdaterBridge | null {
+    if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) return null;
+    const bridge = (window as any).AnisApkUpdater as NativeApkUpdaterBridge | undefined;
+    if (!bridge || typeof bridge.startDownload !== 'function') return null;
+    return bridge;
+  }
+
   /**
-   * Direct APK Download linked to GitHub Release (requires Android user confirmation after download).
+   * Returns true when running inside an APK that supports native in-app background download & installer prompt.
+   */
+  public static isInAppApkInstallerSupported(): boolean {
+    return this.getNativeApkBridge() !== null;
+  }
+
+  public static getInAppApkDownloadState(): ApkDownloadState {
+    const bridge = this.getNativeApkBridge();
+    if (!bridge) {
+      return { status: 'idle', url: '', loadedBytes: 0, totalBytes: 0, percent: 0 };
+    }
+    try {
+      const parsed = JSON.parse(bridge.getStateJson() || '{}');
+      return {
+        status: parsed.status || 'idle',
+        url: parsed.url || '',
+        loadedBytes: Number(parsed.loadedBytes) || 0,
+        totalBytes: Number(parsed.totalBytes) || 0,
+        percent: Number(parsed.percent) || 0,
+        error: parsed.error || undefined,
+        canInstall: Boolean(parsed.canInstall)
+      };
+    } catch {
+      return { status: 'idle', url: '', loadedBytes: 0, totalBytes: 0, percent: 0 };
+    }
+  }
+
+  public static subscribeToApkDownloadProgress(listener: (state: ApkDownloadState) => void): () => void {
+    if (typeof window === 'undefined') return () => {};
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (detail && typeof detail === 'object') {
+        listener({
+          status: detail.status || 'idle',
+          url: detail.url || '',
+          loadedBytes: Number(detail.loadedBytes) || 0,
+          totalBytes: Number(detail.totalBytes) || 0,
+          percent: Number(detail.percent) || 0,
+          error: detail.error || undefined,
+          canInstall: Boolean(detail.canInstall)
+        });
+      }
+    };
+    window.addEventListener('anis_apk_download_progress', handler);
+    return () => window.removeEventListener('anis_apk_download_progress', handler);
+  }
+
+  public static startInAppApkDownload(customUrl?: string, autoInstall = true): boolean {
+    const bridge = this.getNativeApkBridge();
+    const targetUrl = this.sanitizeDownloadUrl(customUrl || GITHUB_RELEASE_APK_URL);
+    if (!bridge) return false;
+    bridge.startDownload(targetUrl, autoInstall);
+    return true;
+  }
+
+  public static cancelInAppApkDownload(): void {
+    this.getNativeApkBridge()?.cancelDownload();
+  }
+
+  public static installDownloadedApk(): boolean {
+    const bridge = this.getNativeApkBridge();
+    if (!bridge) return false;
+    bridge.installApk();
+    return true;
+  }
+
+  public static openInstallPermissionSettings(): void {
+    this.getNativeApkBridge()?.openInstallPermissionSettings();
+  }
+
+  /**
+   * Direct APK Download: starts native in-app background downloader + installer when supported,
+   * otherwise falls back to opening external download URL on older APKs or web browsers.
    */
   public static downloadApk(customUrl?: string): void {
     const targetUrl = this.sanitizeDownloadUrl(customUrl || GITHUB_RELEASE_APK_URL);
+    if (this.startInAppApkDownload(targetUrl, true)) {
+      return;
+    }
     try {
       void openExternalApkUrl(targetUrl);
     } catch {

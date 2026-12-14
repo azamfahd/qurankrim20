@@ -13,21 +13,22 @@ export const handler = async (event: any) => {
     };
   }
 
-  // Retrieve the default Gemini key from Netlify environment variables
-  const defaultKey = (
-    process.env.VITE_GEMINI_API_KEY ||
+  const rawKey = (
     process.env.GEMINI_API_KEY ||
+    process.env.VITE_GEMINI_API_KEY ||
     process.env.API_KEY ||
     ""
   ).trim();
+  const configured = Boolean(rawKey);
 
   return {
     statusCode: 200,
     headers: { ...corsHeaders, "Content-Type": "application/json" },
     body: JSON.stringify({
       success: true,
-      hasKey: Boolean(defaultKey),
-      key: defaultKey,
+      configured,
+      hasKey: configured,
+      status: configured ? "ready" : "no_key",
       updatedAt: new Date().toISOString()
     }),
   };

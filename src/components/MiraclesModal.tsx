@@ -126,10 +126,16 @@ const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline
     };
   }, [isOpen]);
 
-  const toggleAudio = (miracle: MiracleItem) => {
+  const toggleAudio = async (miracle: MiracleItem) => {
+    const reciterId = normalizeReciterId(currentReciter);
     if (!isOnline) {
-      if (onShowToast) onShowToast("عذراً، التشغيل الصوتي يتطلب اتصالاً بالإنترنت.", 'info');
-      return;
+      const cached = await import('../quran-platform/services/ayahAudioCacheService').then((m) =>
+        m.AyahAudioCacheService.isAyahCachedLocally(reciterId, miracle.surahNumber, miracle.ayahNumber)
+      );
+      if (!cached) {
+        if (onShowToast) onShowToast("عذراً، التشغيل الصوتي يتطلب اتصالاً بالإنترنت.", 'info');
+        return;
+      }
     }
 
     if (playingId === miracle.id) {
@@ -158,7 +164,7 @@ const MiraclesModal: React.FC<MiraclesModalProps> = ({ isOpen, onClose, isOnline
     segmentHandleRef.current = playSurahAyahSegment({
       surahNumber: miracle.surahNumber,
       ayahNumber: miracle.ayahNumber,
-      reciterId: normalizeReciterId(currentReciter),
+      reciterId,
       onStart: () => {
         setIsLoadingAudio(null);
       },

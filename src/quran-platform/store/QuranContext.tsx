@@ -82,6 +82,7 @@ interface QuranContextProps {
   beginRangePick: (startFrom?: { surah: number; ayah: number }) => void;
   completeRangePickTap: (surah: number, ayah: number) => void;
   cancelRangePick: () => void;
+  syncExternalOpenTarget: (surah?: number, ayah?: number, view?: ViewType) => void;
 }
 
 const QuranContext = createContext<QuranContextProps | undefined>(undefined);
@@ -180,6 +181,10 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
 
   const [isAudioPlaying, setIsAudioPlayingState] = useState<boolean>(false);
   const [isAudioSessionActive, setIsAudioSessionActive] = useState<boolean>(false);
+  const isAudioSessionActiveRef = useRef<boolean>(false);
+  isAudioSessionActiveRef.current = isAudioSessionActive;
+  const currentSurahRef = useRef<number>(currentSurah);
+  currentSurahRef.current = currentSurah;
   const [reciter, setReciterState] = useState<string>(() => localStorage.getItem('quran_reciter') || 'ar.faresabbad');
 
   const playingAyahNumberRef = useRef<number | null>(null);
@@ -407,6 +412,40 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
     window.dispatchEvent(new CustomEvent('quran_audio_command', { detail: { action: 'stop' } }));
   }, []);
 
+  const syncExternalOpenTarget = useCallback((surah?: number, ayah?: number, view?: ViewType) => {
+    if (surah) {
+      const safeSurah = Math.max(1, Math.min(114, surah));
+      const surahMeta = SURAHS_STATIC_LIST.find(s => s.number === safeSurah);
+      const maxAyahs = surahMeta?.numberOfAyahs || 286;
+      const safeAyah = ayah ? Math.max(1, Math.min(ayah, maxAyahs)) : 1;
+
+      if (isAudioSessionActiveRef.current && safeSurah !== currentSurahRef.current) {
+        stopAudioPlayback();
+      }
+
+      pendingPositionRef.current = { surah: safeSurah, ayah: safeAyah };
+      setCurrentSurah(safeSurah);
+      setCurrentAyah(safeAyah);
+      if (SURAH_START_PAGES[safeSurah - 1]) {
+        setCurrentPage(SURAH_START_PAGES[safeSurah - 1]);
+      }
+      QuranDataService.getSurah(safeSurah).then(s => {
+        if (s && s.ayahs) {
+          const found = s.ayahs.find((a: any) => a.numberInSurah === safeAyah);
+          if (found && found.page) {
+            setCurrentPage(found.page);
+          }
+        }
+      }).catch(e => console.warn('Error finding page for surah:', e));
+    } else if (ayah) {
+      setCurrentAyah(ayah);
+    }
+
+    if (view) {
+      setCurrentView(view);
+    }
+  }, [setCurrentView, stopAudioPlayback]);
+
   const openReaderAt = useCallback((surahNum: number, ayahNum: number = 1, pageNum?: number) => {
     const safeSurah = Math.max(1, Math.min(114, surahNum));
     const surahMeta = SURAHS_STATIC_LIST.find(s => s.number === safeSurah);
@@ -587,6 +626,7 @@ export const QuranProvider: React.FC<QuranProviderProps> = ({ children, initialS
         beginRangePick,
         completeRangePickTap,
         cancelRangePick,
+        syncExternalOpenTarget,
       }}
     >
       {children}

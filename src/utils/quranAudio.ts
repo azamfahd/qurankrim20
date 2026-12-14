@@ -269,3 +269,93 @@ export function getFullSurahAudioFallbackUrl(reciterId: string, surahNumber: num
   }
   return '';
 }
+
+/**
+ * Verified EveryAyah per-ayah MP3 folders (CORS-enabled, HTTP 200 audio/mpeg)
+ */
+export const EVERYAYAH_RECITER_FOLDERS: Record<string, string> = {
+  'ar.alafasy': 'Alafasy_128kbps',
+  'ar.minshawi': 'Minshawy_Murattal_128kbps',
+  'ar.minshawimujawwad': 'Minshawy_Mujawwad_192kbps',
+  'ar.abdulbasitmurattal': 'Abdul_Basit_Murattal_192kbps',
+  'ar.abdulbasitmujawwad': 'Abdul_Basit_Mujawwad_128kbps',
+  'ar.husary': 'Husary_128kbps',
+  'ar.husarymujawwad': 'Husary_128kbps_Mujawwad',
+  'ar.husarymuallim': 'Husary_Muallim_128kbps',
+  'ar.mahermuaiqly': 'MaherAlMuaiqly128kbps',
+  'ar.yasseraddussary': 'Yasser_Ad-Dussary_128kbps',
+  'ar.abdurrahmaansudais': 'Abdurrahmaan_As-Sudais_192kbps',
+  'ar.faresabbad': 'Fares_Abbad_64kbps',
+  'ar.saoodshuraym': 'Saood_ash-Shuraym_128kbps',
+  'ar.ahmedajamy': 'Ahmed_ibn_Ali_al-Ajamy_128kbps_ketaballah.net',
+  'ar.hanirifai': 'Hani_Rifai_192kbps',
+  'ar.hudhaify': 'Hudhaify_128kbps',
+  'ar.shaatree': 'Abu_Bakr_Ash-Shaatree_128kbps',
+  'ar.abdullahbasfar': 'Abdullah_Basfar_192kbps',
+  'ar.saadghamidi': 'Ghamadi_40kbps',
+  'ar.ayyoub': 'Muhammad_Ayyoub_128kbps',
+  'ar.mustafaismail': 'Mustafa_Ismail_48kbps'
+};
+
+/**
+ * Verified Islamic Network per-ayah CDN bitrates (used as secondary streaming fallback)
+ */
+export const ISLAMIC_NETWORK_PER_AYAH_BITRATES: Record<string, number> = {
+  'ar.alafasy': 128,
+  'ar.minshawi': 128,
+  'ar.minshawimujawwad': 64,
+  'ar.abdulbasitmurattal': 192,
+  'ar.husary': 128,
+  'ar.husarymujawwad': 128,
+  'ar.mahermuaiqly': 128,
+  'ar.abdurrahmaansudais': 192,
+  'ar.saoodshuraym': 64,
+  'ar.ahmedajamy': 128,
+  'ar.hanirifai': 192,
+  'ar.hudhaify': 128,
+  'ar.shaatree': 128,
+  'ar.abdullahbasfar': 192
+};
+
+export function isValidAyahCoordinate(surahNumber?: number, ayahNumber?: number): boolean {
+  if (!surahNumber || !ayahNumber) return false;
+  if (!Number.isInteger(surahNumber) || !Number.isInteger(ayahNumber)) return false;
+  if (surahNumber < 1 || surahNumber > 114) return false;
+  const maxAyah = SURAH_VERSE_COUNTS[surahNumber - 1] || 0;
+  return ayahNumber >= 1 && ayahNumber <= maxAyah;
+}
+
+export function hasPerAyahAudioSupport(reciterId?: string): boolean {
+  const norm = normalizeReciterId(reciterId);
+  return Boolean(EVERYAYAH_RECITER_FOLDERS[norm]);
+}
+
+/**
+ * Get direct fast single-ayah MP3 URL (~40KB-200KB) from EveryAyah when supported.
+ */
+export function getPerAyahAudioUrl(reciterId: string, surahNumber: number, ayahNumber: number): string {
+  if (!isValidAyahCoordinate(surahNumber, ayahNumber)) return '';
+  const norm = normalizeReciterId(reciterId);
+  const folder = EVERYAYAH_RECITER_FOLDERS[norm];
+  if (!folder) return '';
+  const sStr = String(surahNumber).padStart(3, '0');
+  const aStr = String(ayahNumber).padStart(3, '0');
+  return `https://everyayah.com/data/${folder}/${sStr}${aStr}.mp3`;
+}
+
+/**
+ * Secondary mirror URL for direct single-ayah MP3 playback (never crosses to another reciter).
+ */
+export function getPerAyahAudioFallbackUrl(reciterId: string, surahNumber: number, ayahNumber: number): string {
+  if (!isValidAyahCoordinate(surahNumber, ayahNumber)) return '';
+  const norm = normalizeReciterId(reciterId);
+  if (norm === 'ar.mahermuaiqly') {
+    const sStr = String(surahNumber).padStart(3, '0');
+    const aStr = String(ayahNumber).padStart(3, '0');
+    return `https://everyayah.com/data/Maher_AlMuaiqly_64kbps/${sStr}${aStr}.mp3`;
+  }
+  const bitrate = ISLAMIC_NETWORK_PER_AYAH_BITRATES[norm];
+  if (!bitrate) return '';
+  const globalAyah = getGlobalAyahFromLocation(surahNumber, ayahNumber);
+  return `https://cdn.islamic.network/quran/audio/${bitrate}/${norm}/${globalAyah}.mp3`;
+}

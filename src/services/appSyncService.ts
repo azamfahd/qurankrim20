@@ -491,6 +491,10 @@ export class AppSyncService {
       if (!versionConfig?.latestVersion) return;
 
       void (async () => {
+        const result = await this.checkForUpdates(true);
+        if (result.hasUpdate) return;
+
+        // If remote version.json has not propagated yet but admin realtime pushed a strictly newer version, emit smart signal
         const { version: currentVer, buildNumber: currentBuildNumber } = await AppUpdateService.getCurrentAppMetadata();
         const remoteVer = String(versionConfig.latestVersion).replace(/^v/i, '').trim();
         const remoteVersionCode = Number(versionConfig.versionCode) > 0 ? Number(versionConfig.versionCode) : undefined;
@@ -500,7 +504,6 @@ export class AppSyncService {
           remoteVersionCode !== undefined &&
           remoteVersionCode > currentBuildNumber;
 
-        // Only emit an update when the remote version or build is strictly newer than what is installed
         if (hasNewerVersion || hasNewerBuild) {
           const safeApkUrl = (versionConfig.apkDownloadUrl || GITHUB_RELEASE_APK_URL)
             .replace(/quramkrim20\.netlify\.app/g, 'qurankrim20.netlify.app');
@@ -508,7 +511,9 @@ export class AppSyncService {
           const updateResult: AppSyncCheckResult = {
             hasUpdate: true,
             isHotUpdate: !Capacitor.isNativePlatform(),
+            isNativeOta: false,
             isApkUpdate: true,
+            requiresFullApk: Capacitor.isNativePlatform(),
             currentVersion: currentVer,
             currentBuildNumber,
             remoteVersion: remoteVer,
@@ -520,6 +525,7 @@ export class AppSyncService {
               releaseNotes: versionConfig.releaseNotes,
               downloadUrl: safeApkUrl,
               updateUrl: safeApkUrl,
+              otaUrl: GITHUB_RELEASE_OTA_URL,
               timestamp: versionConfig.updatedAt ? new Date(versionConfig.updatedAt).getTime() : Date.now()
             },
             checkedAt: Date.now()

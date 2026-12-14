@@ -36,7 +36,12 @@ const QuranIndex = () => {
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [selectedSurahForInfo, setSelectedSurahForInfo] = useState<any | null>(null);
   const [selectedJuzForSurahs, setSelectedJuzForSurahs] = useState<number | null>(null);
-  const [cacheStatus, setCacheStatus] = useState<{ isCached: boolean; count: number; total: number }>({ isCached: false, count: 0, total: 834 });
+  const [cacheStatus, setCacheStatus] = useState<{ isCached: boolean; mushafReady: boolean; tafsirsReady: boolean; completedScholars: number }>({
+    isCached: false,
+    mushafReady: true,
+    tafsirsReady: false,
+    completedScholars: 0
+  });
   const [lastRead, setLastRead] = useState<{ surah: number; ayah: number; page: number } | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
   const [downloadedSurahs, setDownloadedSurahs] = useState<Record<number, boolean>>({});
@@ -69,6 +74,21 @@ const QuranIndex = () => {
   }, []);
 
   useEffect(() => {
+    const refreshCacheSummary = async () => {
+      try {
+        const [mushaf, tafsirs] = await Promise.all([
+          QuranDataService.checkMushafCacheStatus(),
+          QuranDataService.checkTafsirsCacheStatus()
+        ]);
+        setCacheStatus({
+          isCached: mushaf.isCached && tafsirs.isCached,
+          mushafReady: mushaf.isCached,
+          tafsirsReady: tafsirs.isCached,
+          completedScholars: tafsirs.completedScholars
+        });
+      } catch {}
+    };
+
     // Silent background sync for dynamic updates/cache checking without blocking UI
     const fetchBackgroundData = async () => {
       try {
@@ -79,8 +99,7 @@ const QuranIndex = () => {
         if (surahsData && surahsData.length > 0) setSurahs(surahsData);
         if (metaData) setMeta(metaData);
 
-        const status = await QuranDataService.checkFullCacheStatus();
-        setCacheStatus(status);
+        await refreshCacheSummary();
       } catch (e) {
         console.warn('Background Quran index check:', e);
       }
@@ -104,6 +123,7 @@ const QuranIndex = () => {
     window.addEventListener('quran_highlights_updated', syncSavedCollections);
     window.addEventListener('quran_notes_updated', syncSavedCollections);
     window.addEventListener('quran_wird_updated', syncSavedCollections);
+    window.addEventListener('quran_offline_cache_updated', refreshCacheSummary);
 
     // Load last read position for quick resume access
     try {
@@ -125,6 +145,7 @@ const QuranIndex = () => {
       window.removeEventListener('quran_highlights_updated', syncSavedCollections);
       window.removeEventListener('quran_notes_updated', syncSavedCollections);
       window.removeEventListener('quran_wird_updated', syncSavedCollections);
+      window.removeEventListener('quran_offline_cache_updated', refreshCacheSummary);
     };
   }, []);
 
@@ -262,7 +283,7 @@ const QuranIndex = () => {
                         ? 'bg-emerald-800/90 hover:bg-emerald-700/90 border-emerald-400/60 text-emerald-100 ring-1 ring-emerald-400/30' 
                         : 'bg-gradient-to-r from-amber-600/90 to-amber-700/90 hover:from-amber-500 hover:to-amber-600 border-amber-300/60 text-white shadow-md ring-1 ring-amber-400/40'
                     }`}
-                    title="تحميل سور وآيات المصحف الشريف للقراءة والاستماع بدون إنترنت"
+                    title="إعدادات تحميل المصحف الشريف والتفاسير للعمل بدون إنترنت"
                   >
                     {cacheStatus.isCached ? (
                       <Check size={16} className="text-emerald-300" />
@@ -270,7 +291,11 @@ const QuranIndex = () => {
                       <Cloud size={16} className="text-amber-200 animate-pulse" />
                     )}
                     <span>
-                      {cacheStatus.isCached ? 'المصحف محمل كاملاً (أوفلاين)' : 'تحميل المصحف كاملاً'}
+                      {cacheStatus.isCached
+                        ? 'المصحف والتفاسير محملة ✓'
+                        : cacheStatus.mushafReady
+                        ? `المصحف جاهز • التفاسير (${cacheStatus.completedScholars}/11)`
+                        : 'تحميل المصحف والتفاسير'}
                     </span>
                     <span className={`w-2 h-2 rounded-full ${cacheStatus.isCached ? 'bg-emerald-300' : 'bg-amber-300 animate-ping'}`}></span>
                   </button>

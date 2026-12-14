@@ -18,8 +18,6 @@ jobs:
       ANDROID_SDK_ROOT: ${{ vars.ANDROID_HOME || '/usr/local/lib/android/sdk' }}
       ANIS_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANIS_RELEASE_KEYSTORE_BASE64 }}
       ANIS_RELEASE_STORE_PASSWORD: ${{ secrets.ANIS_RELEASE_STORE_PASSWORD }}
-      VITE_GEMINI_API_KEY: ${{ secrets.VITE_GEMINI_API_KEY || secrets.GEMINI_API_KEY }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.VITE_GEMINI_API_KEY }}
       RELEASE_VERSION: 1.1.${{ github.run_number }}
 
     steps:
@@ -101,7 +99,14 @@ jobs:
           test -s "$APK" || { echo "Expected signed APK not found: $APK"; exit 1; }
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
           test -x "$APKSIGNER" || { echo 'Android apksigner was not found.'; exit 1; }
-          "$APKSIGNER" verify --verbose "$APK"
+          VERIFY_OUT=$("$APKSIGNER" verify --verbose --min-sdk-version 24 "$APK" 2>&1)
+          echo "$VERIFY_OUT"
+          for scheme in "v1 scheme (JAR signing): true" "v2 scheme (APK Signature Scheme v2): true" "v3 scheme (APK Signature Scheme v3): true"; do
+            if ! grep -Fq "$scheme" <<< "$VERIFY_OUT"; then
+              echo "APK missing required signature scheme: $scheme"
+              exit 1
+            fi
+          done
           EXPECTED_CERT=$(keytool -exportcert -keystore android/app/release.keystore -storetype JKS \
             -alias anis_alqulub_release -storepass:env ANIS_RELEASE_STORE_PASSWORD | sha256sum | cut -d' ' -f1 | tr '[:upper:]' '[:lower:]')
           CERT_OUTPUT="$RUNNER_TEMP/apksigner-cert-output.txt"
@@ -126,9 +131,10 @@ jobs:
           python3 - <<'PY'
           import os, zipfile
           with zipfile.ZipFile('ota-bundle.zip', 'w', compression=zipfile.ZIP_DEFLATED) as zf:
-              for root, _, files in os.walk('dist'):
+              for root, dirs, files in os.walk('dist'):
+                  dirs[:] = [d for d in dirs if d != 'audio']
                   for name in files:
-                      if name in ('server.cjs', 'server.cjs.map') or name.endswith(('.map', '.apk')):
+                      if name in ('server.cjs', 'server.cjs.map') or name.endswith(('.map', '.apk')) or name.startswith('screenshot-'):
                           continue
                       full = os.path.join(root, name)
                       rel = os.path.relpath(full, 'dist').replace('\\', '/')

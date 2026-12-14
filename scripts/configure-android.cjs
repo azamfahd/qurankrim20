@@ -31,7 +31,8 @@ function configureAndroid() {
     'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
     'android.permission.FOREGROUND_SERVICE_SPECIAL_USE',
     'android.permission.VIBRATE',
-    'android.permission.SYSTEM_ALERT_WINDOW'
+    'android.permission.SYSTEM_ALERT_WINDOW',
+    'android.permission.REQUEST_INSTALL_PACKAGES'
   ];
 
   // 1. Ensure tools namespace exists on <manifest>
@@ -80,6 +81,17 @@ function configureAndroid() {
     
     // Insert before closing tag of MainActivity </activity>
     manifestContent = manifestContent.replace('</activity>', `${intentFilter}\n        </activity>`);
+  }
+
+  // 4b. Register QuranBackgroundService for mediaPlayback foreground service
+  if (!manifestContent.includes('QuranBackgroundService')) {
+    const serviceDeclaration = `
+        <service
+            android:name=".QuranBackgroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />`;
+    manifestContent = manifestContent.replace('</application>', `${serviceDeclaration}\n    </application>`);
   }
 
   fs.writeFileSync(manifestPath, manifestContent, 'utf8');
@@ -164,7 +176,45 @@ function configureAndroid() {
     console.warn('Audio copy notice:', audioErr);
   }
 
-  // 7. Configure MainActivity to disable user gesture requirements for audio playback in WebView
+  // 6b. Ensure FileProvider xml/file_paths.xml allows sharing downloaded APK updates with Android package installer
+  try {
+    const xmlDir = path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'res', 'xml');
+    if (!fs.existsSync(xmlDir)) {
+      fs.mkdirSync(xmlDir, { recursive: true });
+    }
+    const filePathsXml = path.join(xmlDir, 'file_paths.xml');
+    if (fs.existsSync(filePathsXml)) {
+      let fpContent = fs.readFileSync(filePathsXml, 'utf8');
+      let changed = false;
+      if (!fpContent.includes('apk_updates_cache')) {
+        fpContent = fpContent.replace('</paths>', '    <cache-path name="apk_updates_cache" path="updates/" />\n</paths>');
+        changed = true;
+      }
+      if (!fpContent.includes('apk_updates_files')) {
+        fpContent = fpContent.replace('</paths>', '    <files-path name="apk_updates_files" path="updates/" />\n</paths>');
+        changed = true;
+      }
+      if (changed) {
+        fs.writeFileSync(filePathsXml, fpContent, 'utf8');
+        console.log('✅ Updated res/xml/file_paths.xml for In-App APK FileProvider installation.');
+      }
+    } else {
+      const defaultFilePaths = `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path name="my_images" path="." />
+    <cache-path name="my_cache_images" path="." />
+    <cache-path name="apk_updates_cache" path="updates/" />
+    <files-path name="apk_updates_files" path="updates/" />
+</paths>
+`;
+      fs.writeFileSync(filePathsXml, defaultFilePaths, 'utf8');
+      console.log('✅ Created res/xml/file_paths.xml for In-App APK FileProvider installation.');
+    }
+  } catch (fpErr) {
+    console.warn('FileProvider XML configuration notice:', fpErr);
+  }
+
+  // 7. Configure MainActivity + QuranBackgroundService + ApkUpdateManager for background audio & in-app APK updater
   try {
     const possibleMainActivityPaths = [
       path.join(__dirname, '..', 'android', 'app', 'src', 'main', 'java', 'com', 'anisalqulub', 'app', 'MainActivity.java'),
@@ -173,32 +223,747 @@ function configureAndroid() {
 
     for (const mainActPath of possibleMainActivityPaths) {
       if (fs.existsSync(mainActPath)) {
-        let content = fs.readFileSync(mainActPath, 'utf8');
-        if (!content.includes('setMediaPlaybackRequiresUserGesture')) {
-          if (content.includes('public class MainActivity extends BridgeActivity {')) {
-            const replacement = `public class MainActivity extends BridgeActivity {
+        const existingContent = fs.readFileSync(mainActPath, 'utf8');
+        const pkgMatch = existingContent.match(/^\s*package\s+([^;]+);/m);
+        const packageName = pkgMatch ? pkgMatch[1].trim() : 'com.anisalqulub.app';
+        const javaDir = path.dirname(mainActPath);
+
+        const serviceJava = `package ${packageName};
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.PowerManager;
+
+public class QuranBackgroundService extends Service {
+    public static final String CHANNEL_ID = "anis_quran_playback";
+    public static final int NOTIFICATION_ID = 9001;
+    public static final String ACTION_START = "com.anisalqulub.app.ACTION_START_AUDIO";
+    public static final String ACTION_UPDATE = "com.anisalqulub.app.ACTION_UPDATE_AUDIO";
+    public static final String ACTION_STOP = "com.anisalqulub.app.ACTION_STOP_AUDIO";
+    public static volatile boolean isAudioActive = false;
+
+    private PowerManager.WakeLock wakeLock;
+    private String currentTitle = "تلاوة القرآن الكريم";
+    private String currentArtist = "أنيس القلوب";
+
     @Override
-    public void onCreate(android.os.Bundle savedInstanceState) {
+    public void onCreate() {
+        super.onCreate();
+        createNotificationChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : ACTION_START;
+        if (ACTION_STOP.equals(action)) {
+            isAudioActive = false;
+            releaseWakeLock();
+            MainActivity.notifyStoppedFromNotification();
+            stopForegroundCompat();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        if (intent != null) {
+            String t = intent.getStringExtra("title");
+            String a = intent.getStringExtra("artist");
+            if (t != null && !t.trim().isEmpty()) currentTitle = t;
+            if (a != null && !a.trim().isEmpty()) currentArtist = a;
+        }
+
+        isAudioActive = true;
+        acquireWakeLock();
+
+        Notification notification = buildNotification(currentTitle, currentArtist);
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+
+        return START_NOT_STICKY;
+    }
+
+    private Notification buildNotification(String title, String artist) {
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent contentPendingIntent = PendingIntent.getActivity(this, 0, openIntent, piFlags);
+
+        Intent stopIntent = new Intent(this, QuranBackgroundService.class);
+        stopIntent.setAction(ACTION_STOP);
+        PendingIntent stopPendingIntent = PendingIntent.getService(this, 1, stopIntent, piFlags);
+
+        int iconRes = getApplicationInfo().icon != 0 ? getApplicationInfo().icon : android.R.drawable.ic_media_play;
+
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+            ? new Notification.Builder(this, CHANNEL_ID)
+            : new Notification.Builder(this);
+
+        builder
+            .setContentTitle(title)
+            .setContentText(artist)
+            .setSmallIcon(iconRes)
+            .setContentIntent(contentPendingIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_pause, "إيقاف", stopPendingIntent).build());
+
+        return builder.build();
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID,
+                    "تشغيل القرآن في الخلفية",
+                    NotificationManager.IMPORTANCE_LOW
+                );
+                channel.setDescription("استمرار تلاوة القرآن الكريم عند الخروج من التطبيق أو إغلاق الشاشة");
+                channel.setSound(null, null);
+                channel.enableVibration(false);
+                channel.setShowBadge(false);
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private void acquireWakeLock() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AnisAlQulub::QuranAudioWakeLock");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire(12 * 60 * 60 * 1000L);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void stopForegroundCompat() {
+        if (Build.VERSION.SDK_INT >= 24) {
+            stopForeground(Service.STOP_FOREGROUND_REMOVE);
+        } else {
+            stopForeground(true);
+        }
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        isAudioActive = false;
+        releaseWakeLock();
+        stopForegroundCompat();
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
+    public void onDestroy() {
+        isAudioActive = false;
+        releaseWakeLock();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}
+`;
+
+        const apkUpdateManagerJava = `package ${packageName};
+
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import androidx.core.content.FileProvider;
+import org.json.JSONObject;
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+
+public class ApkUpdateManager {
+    private final MainActivity activity;
+
+    private volatile String status = "idle"; // idle | downloading | ready | permission_required | installing | error | cancelled
+    private volatile String currentUrl = "";
+    private volatile long loadedBytes = 0L;
+    private volatile long totalBytes = 0L;
+    private volatile int percent = 0;
+    private volatile String errorMessage = "";
+    private volatile boolean cancelRequested = false;
+    private volatile boolean autoInstallOnComplete = true;
+    private volatile boolean pendingInstallAfterPermission = false;
+    private volatile Thread downloadThread = null;
+
+    public ApkUpdateManager(MainActivity activity) {
+        this.activity = activity;
+    }
+
+    public boolean canRequestPackageInstalls() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                return activity.getPackageManager().canRequestPackageInstalls();
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public void openInstallPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            pendingInstallAfterPermission = true;
+            activity.runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + activity.getPackageName())
+                    );
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(intent);
+                } catch (Exception e) {
+                    errorMessage = "يرجى تفعيل خيار السماح بتثبيت التطبيقات من إعدادات الجهاز.";
+                    emitState();
+                }
+            });
+        }
+    }
+
+    public void onActivityResumed() {
+        if (pendingInstallAfterPermission && canRequestPackageInstalls()) {
+            pendingInstallAfterPermission = false;
+            File apkFile = getTargetApkFile();
+            if (apkFile.exists() && isValidApkFile(apkFile)) {
+                launchSystemInstaller(apkFile);
+            }
+        }
+    }
+
+    public synchronized void startDownload(final String url, final boolean autoInstall) {
+        if (url == null || url.trim().isEmpty()) {
+            status = "error";
+            errorMessage = "رابط حزمة التحديث غير صالح.";
+            emitState();
+            return;
+        }
+
+        final String targetUrl = url.trim();
+        this.autoInstallOnComplete = autoInstall;
+
+        if ("downloading".equals(status) && downloadThread != null && downloadThread.isAlive()) {
+            if (targetUrl.equals(currentUrl)) {
+                emitState();
+                return;
+            }
+            cancelRequested = true;
+        }
+
+        File existingApk = getTargetApkFile();
+        if ("ready".equals(status) && targetUrl.equals(currentUrl) && isValidApkFile(existingApk)) {
+            loadedBytes = existingApk.length();
+            totalBytes = existingApk.length();
+            percent = 100;
+            emitState();
+            if (autoInstall) {
+                installDownloadedApk();
+            }
+            return;
+        }
+
+        cancelRequested = false;
+        currentUrl = targetUrl;
+        status = "downloading";
+        loadedBytes = 0L;
+        totalBytes = 0L;
+        percent = 0;
+        errorMessage = "";
+        emitState();
+
+        downloadThread = new Thread(() -> runDownloadLoop(targetUrl), "AnisApkDownloadThread");
+        downloadThread.start();
+    }
+
+    public synchronized void cancelDownload() {
+        cancelRequested = true;
+        pendingInstallAfterPermission = false;
+        status = "cancelled";
+        errorMessage = "";
+        emitState();
+    }
+
+    public void installDownloadedApk() {
+        File apkFile = getTargetApkFile();
+        if (!apkFile.exists() || !isValidApkFile(apkFile)) {
+            status = "error";
+            errorMessage = "ملف التحديث غير مكتمل أو غير موجود. يرجى إعادة التحميل.";
+            emitState();
+            return;
+        }
+
+        if (!canRequestPackageInstalls()) {
+            status = "permission_required";
+            pendingInstallAfterPermission = true;
+            errorMessage = "يرجى تفعيل خيار السماح بتثبيت التطبيقات من هذا المصدر ثم العودة لإكمال التثبيت تلقائياً.";
+            emitState();
+            openInstallPermissionSettings();
+            return;
+        }
+
+        launchSystemInstaller(apkFile);
+    }
+
+    private void launchSystemInstaller(File apkFile) {
+        try {
+            Uri apkUri = FileProvider.getUriForFile(
+                activity,
+                activity.getPackageName() + ".fileprovider",
+                apkFile
+            );
+
+            Intent installIntent = new Intent(Intent.ACTION_VIEW);
+            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+            status = "installing";
+            errorMessage = "";
+            emitState();
+            activity.runOnUiThread(() -> {
+                try {
+                    activity.startActivity(installIntent);
+                } catch (Exception ex) {
+                    status = "error";
+                    errorMessage = "تعذر فتح مثبّت الحزم: " + ex.getMessage();
+                    emitState();
+                }
+            });
+        } catch (Exception e) {
+            status = "error";
+            errorMessage = "تعذر تجهيز ملف التثبيت: " + e.getMessage();
+            emitState();
+        }
+    }
+
+    private File getTargetApkFile() {
+        File dir = new File(activity.getCacheDir(), "updates");
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return new File(dir, "app-release.apk");
+    }
+
+    private boolean isValidApkFile(File file) {
+        if (file == null || !file.exists() || file.length() < 5 * 1024 * 1024) {
+            return false;
+        }
+        try (FileInputStream fis = new FileInputStream(file)) {
+            int b1 = fis.read();
+            int b2 = fis.read();
+            if (b1 != 0x50 || b2 != 0x4B) {
+                return false;
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        try (java.util.zip.ZipFile zipFile = new java.util.zip.ZipFile(file)) {
+            return zipFile.getEntry("AndroidManifest.xml") != null && zipFile.getEntry("resources.arsc") != null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void runDownloadLoop(String initialUrl) {
+        HttpURLConnection conn = null;
+        File targetApk = getTargetApkFile();
+        File partFile = new File(targetApk.getParentFile(), "app-release.apk.part");
+
+        try {
+            if (partFile.exists()) {
+                partFile.delete();
+            }
+
+            String activeUrl = initialUrl;
+            int redirects = 0;
+            int responseCode = 0;
+
+            while (redirects < 10) {
+                if (cancelRequested) {
+                    return;
+                }
+                URL urlObj = new URL(activeUrl);
+                conn = (HttpURLConnection) urlObj.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(25000);
+                conn.setReadTimeout(35000);
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("User-Agent", "AnisAlQulub-Android-Updater/1.0");
+                conn.setRequestProperty("Accept", "application/vnd.android.package-archive, application/octet-stream, */*");
+                conn.setRequestProperty("Accept-Encoding", "identity");
+
+                responseCode = conn.getResponseCode();
+                if (responseCode == HttpURLConnection.HTTP_MOVED_PERM ||
+                    responseCode == HttpURLConnection.HTTP_MOVED_TEMP ||
+                    responseCode == HttpURLConnection.HTTP_SEE_OTHER ||
+                    responseCode == 307 || responseCode == 308) {
+                    String location = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (location == null || location.trim().isEmpty()) {
+                        throw new Exception("Redirect without Location header");
+                    }
+                    URL resolved = new URL(urlObj, location);
+                    activeUrl = resolved.toString();
+                    redirects++;
+                    continue;
+                }
+                break;
+            }
+
+            if (conn == null || (responseCode < 200 || responseCode >= 300)) {
+                throw new Exception("فشل الاتصال بخادم التحميل (HTTP " + responseCode + ")");
+            }
+
+            String contentType = conn.getContentType();
+            if (contentType != null && contentType.toLowerCase().contains("text/html")) {
+                throw new Exception("استجاب الخادم بصفحة ويب بدلاً من ملف التطبيق.");
+            }
+
+            long contentLength = Build.VERSION.SDK_INT >= 24 ? conn.getContentLengthLong() : conn.getContentLength();
+            if (contentLength > 0) {
+                totalBytes = contentLength;
+            }
+
+            try (InputStream in = new BufferedInputStream(conn.getInputStream(), 16384);
+                 FileOutputStream out = new FileOutputStream(partFile)) {
+                byte[] buffer = new byte[16384];
+                int bytesRead;
+                long lastEmitAt = 0L;
+                int lastEmitPct = -1;
+
+                while ((bytesRead = in.read(buffer)) != -1) {
+                    if (cancelRequested) {
+                        partFile.delete();
+                        return;
+                    }
+                    out.write(buffer, 0, bytesRead);
+                    loadedBytes += bytesRead;
+
+                    if (totalBytes > 0) {
+                        percent = (int) Math.min(99, (loadedBytes * 100L) / totalBytes);
+                    }
+
+                    long now = System.currentTimeMillis();
+                    if ((now - lastEmitAt >= 200L) || (percent != lastEmitPct && percent % 2 == 0)) {
+                        lastEmitAt = now;
+                        lastEmitPct = percent;
+                        emitState();
+                    }
+                }
+                out.flush();
+            }
+
+            if (cancelRequested) {
+                partFile.delete();
+                return;
+            }
+
+            if (totalBytes > 0 && loadedBytes != totalBytes) {
+                partFile.delete();
+                throw new Exception("اكتمل التحميل بحجم غير مطابق (" + loadedBytes + " من " + totalBytes + " بايت). يرجى إعادة المحاولة.");
+            }
+
+            if (!isValidApkFile(partFile)) {
+                partFile.delete();
+                throw new Exception("الملف المحمّل غير مكتمل أو تالف.");
+            }
+
+            if (targetApk.exists()) {
+                targetApk.delete();
+            }
+            if (!partFile.renameTo(targetApk)) {
+                throw new Exception("تعذر حفظ حزمة التحديث محلياً.");
+            }
+
+            loadedBytes = targetApk.length();
+            if (totalBytes <= 0) {
+                totalBytes = loadedBytes;
+            }
+            percent = 100;
+            status = "ready";
+            errorMessage = "";
+            emitState();
+
+            if (autoInstallOnComplete) {
+                installDownloadedApk();
+            }
+        } catch (Exception e) {
+            if (!cancelRequested) {
+                if (partFile.exists()) {
+                    partFile.delete();
+                }
+                status = "error";
+                errorMessage = e.getMessage() != null ? e.getMessage() : "تعذر تحميل ملف التحديث.";
+                emitState();
+            }
+        } finally {
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    public String getStateJson() {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("status", status);
+            obj.put("url", currentUrl);
+            obj.put("loadedBytes", loadedBytes);
+            obj.put("totalBytes", totalBytes);
+            obj.put("percent", percent);
+            obj.put("error", errorMessage);
+            obj.put("canInstall", canRequestPackageInstalls());
+            return obj.toString();
+        } catch (Exception e) {
+            return "{\\"status\\":\\"idle\\",\\"loadedBytes\\":0,\\"totalBytes\\":0,\\"percent\\":0}";
+        }
+    }
+
+    private void emitState() {
+        final String payload = getStateJson();
+        activity.runOnUiThread(() -> {
+            try {
+                if (activity.bridge != null && activity.bridge.getWebView() != null) {
+                    activity.bridge.getWebView().evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('anis_apk_download_progress', { detail: " + payload + " }));",
+                        null
+                    );
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+}
+`;
+
+        const mainActivityJava = `package ${packageName};
+
+import android.content.Intent;
+import android.os.Build;
+import android.os.Bundle;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import com.getcapacitor.BridgeActivity;
+import java.lang.ref.WeakReference;
+
+public class MainActivity extends BridgeActivity {
+    private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
+    private ApkUpdateManager apkUpdateManager;
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeInstance = new WeakReference<>(this);
+        apkUpdateManager = new ApkUpdateManager(this);
         try {
             if (this.bridge != null && this.bridge.getWebView() != null) {
-                this.bridge.getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
+                WebView webView = this.bridge.getWebView();
+                webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
+                webView.addJavascriptInterface(new BackgroundAudioBridge(), "AnisBackgroundAudio");
+                webView.addJavascriptInterface(new InAppApkUpdaterBridge(), "AnisApkUpdater");
             }
-        } catch (Exception e) {}
-    }`;
-            content = content.replace('public class MainActivity extends BridgeActivity {', replacement);
-            fs.writeFileSync(mainActPath, content, 'utf8');
-            console.log(`✅ Enabled background/unrestricted audio playback in ${mainActPath}`);
-          }
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (apkUpdateManager != null) {
+            apkUpdateManager.onActivityResumed();
         }
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        try {
+            if (QuranBackgroundService.isAudioActive && this.bridge != null && this.bridge.getWebView() != null) {
+                this.bridge.getWebView().onResume();
+                this.bridge.getWebView().resumeTimers();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        try {
+            if (QuranBackgroundService.isAudioActive && this.bridge != null && this.bridge.getWebView() != null) {
+                this.bridge.getWebView().onResume();
+                this.bridge.getWebView().resumeTimers();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            if (isFinishing()) {
+                QuranBackgroundService.isAudioActive = false;
+                stopService(new Intent(this, QuranBackgroundService.class));
+            }
+        } catch (Exception ignored) {}
+        super.onDestroy();
+    }
+
+    public static void notifyStoppedFromNotification() {
+        final MainActivity activity = activeInstance.get();
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            try {
+                if (activity.bridge != null && activity.bridge.getWebView() != null) {
+                    activity.bridge.getWebView().evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('quran_audio_command', { detail: { action: 'stop_from_notification' } }));",
+                        null
+                    );
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private class BackgroundAudioBridge {
+        @JavascriptInterface
+        public void start(String title, String artist) {
+            try {
+                Intent serviceIntent = new Intent(MainActivity.this, QuranBackgroundService.class);
+                serviceIntent.setAction(QuranBackgroundService.ACTION_START);
+                serviceIntent.putExtra("title", title != null ? title : "تلاوة القرآن الكريم");
+                serviceIntent.putExtra("artist", artist != null ? artist : "أنيس القلوب");
+                if (Build.VERSION.SDK_INT >= 26) {
+                    startForegroundService(serviceIntent);
+                } else {
+                    startService(serviceIntent);
+                }
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void update(String title, String artist, boolean playing) {
+            if (playing) {
+                start(title, artist);
+            } else {
+                stop();
+            }
+        }
+
+        @JavascriptInterface
+        public void stop() {
+            try {
+                QuranBackgroundService.isAudioActive = false;
+                stopService(new Intent(MainActivity.this, QuranBackgroundService.class));
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private class InAppApkUpdaterBridge {
+        @JavascriptInterface
+        public boolean isAvailable() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void startDownload(String url, boolean autoInstall) {
+            if (apkUpdateManager != null) {
+                apkUpdateManager.startDownload(url, autoInstall);
+            }
+        }
+
+        @JavascriptInterface
+        public void cancelDownload() {
+            if (apkUpdateManager != null) {
+                apkUpdateManager.cancelDownload();
+            }
+        }
+
+        @JavascriptInterface
+        public void installApk() {
+            if (apkUpdateManager != null) {
+                apkUpdateManager.installDownloadedApk();
+            }
+        }
+
+        @JavascriptInterface
+        public boolean canRequestPackageInstalls() {
+            return apkUpdateManager != null && apkUpdateManager.canRequestPackageInstalls();
+        }
+
+        @JavascriptInterface
+        public void openInstallPermissionSettings() {
+            if (apkUpdateManager != null) {
+                apkUpdateManager.openInstallPermissionSettings();
+            }
+        }
+
+        @JavascriptInterface
+        public String getStateJson() {
+            return apkUpdateManager != null ? apkUpdateManager.getStateJson() : "{\\"status\\":\\"idle\\"}";
+        }
+    }
+}
+`;
+
+        fs.writeFileSync(path.join(javaDir, 'QuranBackgroundService.java'), serviceJava, 'utf8');
+        fs.writeFileSync(path.join(javaDir, 'ApkUpdateManager.java'), apkUpdateManagerJava, 'utf8');
+        fs.writeFileSync(mainActPath, mainActivityJava, 'utf8');
+        console.log(`✅ Configured QuranBackgroundService, ApkUpdateManager & MainActivity bridges in ${javaDir}`);
       }
     }
   } catch (mainActErr) {
     console.warn('MainActivity configuration notice:', mainActErr);
   }
 
-  // 8. Configure build.gradle with CI-provided release signing and incremented versionCode
+  // 8. Configure variables.gradle & build.gradle with v1+v2+v3 release signing and incremented versionCode
   try {
+    const variablesGradlePath = path.join(__dirname, '..', 'android', 'variables.gradle');
+    if (fs.existsSync(variablesGradlePath)) {
+      let varsContent = fs.readFileSync(variablesGradlePath, 'utf8');
+      // Keep compileSdkVersion = 36 for latest AndroidX libraries, but target Android 15 (35) for maximum device/installer compatibility
+      if (/targetSdkVersion\s*=\s*\d+/.test(varsContent)) {
+        varsContent = varsContent.replace(/targetSdkVersion\s*=\s*\d+/, 'targetSdkVersion = 35');
+        fs.writeFileSync(variablesGradlePath, varsContent, 'utf8');
+        console.log('✅ Set targetSdkVersion = 35 in android/variables.gradle for broad device compatibility.');
+      }
+    }
+
     const buildGradlePath = path.join(__dirname, '..', 'android', 'app', 'build.gradle');
     if (fs.existsSync(buildGradlePath)) {
       let gradleContent = fs.readFileSync(buildGradlePath, 'utf8');
@@ -238,7 +1003,7 @@ function configureAndroid() {
       gradleContent = gradleContent.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
       gradleContent = gradleContent.replace(/versionName\s+["'][^"']+["']/, `versionName "${versionName}"`);
 
-      // 2. Inject signingConfigs block if not present
+      // 2. Inject signingConfigs block with v1 + v2 + v3 signing enabled for all Android phones & OEM installers
       if (!gradleContent.includes('signingConfigs {')) {
         const signingBlock = `    signingConfigs {
         release {
@@ -246,9 +1011,17 @@ function configureAndroid() {
             storePassword System.getenv("ANIS_RELEASE_STORE_PASSWORD")
             keyAlias "anis_alqulub_release"
             keyPassword System.getenv("ANIS_RELEASE_STORE_PASSWORD")
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
         }
     }\n\n`;
         gradleContent = gradleContent.replace('buildTypes {', signingBlock + 'buildTypes {');
+      } else if (!gradleContent.includes('enableV3Signing')) {
+        gradleContent = gradleContent.replace(
+          /(keyPassword[^\n]+\n)/,
+          '$1            enableV1Signing = true\n            enableV2Signing = true\n            enableV3Signing = true\n'
+        );
       }
 
       // 3. Ensure release buildType uses signingConfig.release regardless of whitespace or debug blocks
@@ -266,7 +1039,7 @@ function configureAndroid() {
       }
 
       fs.writeFileSync(buildGradlePath, gradleContent, 'utf8');
-      console.log('✅ Configured release signing from protected CI environment and dynamic versionCode.');
+      console.log('✅ Configured v1+v2+v3 release signing from protected CI environment and dynamic versionCode.');
     }
   } catch (gradleErr) {
     console.error('Android release signing configuration failed:', gradleErr.message);

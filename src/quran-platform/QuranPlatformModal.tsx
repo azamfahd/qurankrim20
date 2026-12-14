@@ -6,7 +6,6 @@ import { lazyWithRetry } from '../utils/lazyWithRetry';
 
 const QuranReader = lazyWithRetry(() => import('./components/QuranReader'));
 const QuranIndex = lazyWithRetry(() => import('./components/QuranIndex'));
-const QuranAudioPlayer = lazyWithRetry(() => import('./components/QuranAudioPlayer'));
 const QuranTafsir = lazyWithRetry(() => import('./components/QuranTafsir'));
 const QuranInfo = lazyWithRetry(() => import('./components/QuranInfo'));
 const QuranMemorize = lazyWithRetry(() => import('./components/QuranMemorize'));
@@ -14,7 +13,7 @@ const QuranStats = lazyWithRetry(() => import('./components/QuranStats'));
 const QuranSettingsModal = lazyWithRetry(() => import('./components/QuranSettingsModal'), 'QuranSettingsModal');
 const SurahSettingsModal = lazyWithRetry(() => import('./components/SurahSettingsModal'), 'SurahSettingsModal');
 import { FloatingImmersiveBar } from './components/FloatingImmersiveBar';
-import { QuranProvider, useQuranContext } from './store/QuranContext';
+import { useQuranContext } from './store/QuranContext';
 
 const ViewSuspenseFallback = () => (
   <div className="flex-1 h-full w-full flex items-center justify-center bg-[#FAFAF8] animate-fade-in">
@@ -45,10 +44,14 @@ const VIEW_ITEMS: {
   { id: 'stats', label: 'الإحصائيات والختمات', desc: 'سجل القراءة ومتابعة الختمة', Icon: BarChart2, accentClass: 'text-orange-600 bg-orange-50' },
 ];
 
-const QuranPlatformContent: React.FC<{ onClose: () => void }> = ({ onClose }) => {
-  const { currentView, setCurrentView, showSettingsModal, setShowSettingsModal, showSurahSettingsModal, setShowAudioModal, goBackInMushaf, isAudioPlaying, playingAyahNumber, isImmersive } = useQuranContext();
+const QuranPlatformContent: React.FC<Omit<QuranPlatformModalProps, 'isOpen'>> = ({ onClose, initialSurah, initialAyah, initialView }) => {
+  const { currentView, setCurrentView, showSettingsModal, setShowSettingsModal, showSurahSettingsModal, setShowAudioModal, goBackInMushaf, isAudioPlaying, playingAyahNumber, isImmersive, syncExternalOpenTarget } = useQuranContext();
   const [isNavMenuOpen, setIsNavMenuOpen] = useState(false);
   const navMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    syncExternalOpenTarget(initialSurah, initialAyah, initialView);
+  }, [initialSurah, initialAyah, initialView, syncExternalOpenTarget]);
 
   const handleBackStep = useRef<() => boolean>(() => false);
   handleBackStep.current = () => {
@@ -314,7 +317,6 @@ const QuranPlatformContent: React.FC<{ onClose: () => void }> = ({ onClose }) =>
 
       {/* Persistent Audio Engine & On-Demand Settings Modals */}
       <Suspense fallback={null}>
-        <QuranAudioPlayer />
         {showSettingsModal && <QuranSettingsModal />}
         {showSurahSettingsModal && <SurahSettingsModal />}
       </Suspense>
@@ -329,9 +331,12 @@ const QuranPlatformModal: React.FC<QuranPlatformModalProps> = ({ isOpen, onClose
   return (
     <AnimatePresence>
       {isOpen && (
-        <QuranProvider initialSurah={initialSurah} initialAyah={initialAyah} initialView={initialView}>
-          <QuranPlatformContent onClose={onClose} />
-        </QuranProvider>
+        <QuranPlatformContent
+          onClose={onClose}
+          initialSurah={initialSurah}
+          initialAyah={initialAyah}
+          initialView={initialView}
+        />
       )}
     </AnimatePresence>
   );
