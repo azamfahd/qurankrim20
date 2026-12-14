@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  X, Download, Smartphone, CheckCircle2, 
-  WifiOff, BellRing, ShieldCheck 
+import {
+  X, Download, CheckCircle2,
+  WifiOff, BellRing, ShieldCheck
 } from 'lucide-react';
-import { triggerApkDownload, APP_VERSION } from '../utils/apkConfig';
+import { triggerApkDownload } from '../utils/apkConfig';
 import { motion, AnimatePresence } from 'framer-motion';
 
 export const InstallPrompt: React.FC = () => {
@@ -12,13 +12,25 @@ export const InstallPrompt: React.FC = () => {
   const [showGuide, setShowGuide] = useState(false);
 
   useEffect(() => {
-    // 1. Check if app is already running in native APK, standalone PWA, or already marked installed/dismissed
-    const isInstalled =
+    // Older releases marked an APK download as installed before Android completed installation.
+    const isStandalone =
       window.matchMedia('(display-mode: standalone)').matches ||
       window.matchMedia('(display-mode: fullscreen)').matches ||
-      ('standalone' in window.navigator && (window.navigator as any).standalone) ||
-      document.referrer.includes('android-app://') ||
-      Boolean(localStorage.getItem('anis_apk_installed_version')) ||
+      ('standalone' in window.navigator && (window.navigator as any).standalone);
+    const isFromInstalledApp = document.referrer.includes('android-app://');
+
+    // Clear those legacy false-positive markers so affected visitors can see the prompt again.
+    if (localStorage.getItem('anis_apk_installed_version')) {
+      localStorage.removeItem('anis_apk_installed_version');
+      if (!isStandalone && !isFromInstalledApp) {
+        localStorage.removeItem('anis_pwa_installed');
+      }
+    }
+
+    // Hide the prompt only when the app is running standalone or the user explicitly dismissed it.
+    const isInstalled =
+      isStandalone ||
+      isFromInstalledApp ||
       Boolean(localStorage.getItem('anis_pwa_installed')) ||
       Boolean(localStorage.getItem('anis_install_dismissed'));
 
@@ -34,8 +46,6 @@ export const InstallPrompt: React.FC = () => {
 
   const handleDownloadApk = () => {
     setIsDownloading(true);
-    localStorage.setItem('anis_apk_installed_version', APP_VERSION);
-    localStorage.setItem('anis_pwa_installed', 'true');
     triggerApkDownload();
 
     setTimeout(() => {
@@ -66,7 +76,7 @@ export const InstallPrompt: React.FC = () => {
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">
             <div className="w-12 h-12 bg-gradient-to-br from-amber-400 via-amber-500 to-amber-700 text-slate-950 rounded-2xl flex items-center justify-center shadow-lg border border-amber-300/60 shrink-0">
-              <Smartphone size={24} className="stroke-[2.5]" />
+              <img src="/app-icon.svg" alt="شعار أنيس القلوب" className="h-full w-full rounded-2xl object-cover" />
             </div>
             <div>
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -117,12 +127,13 @@ export const InstallPrompt: React.FC = () => {
           >
             <div className="flex items-center gap-1.5 font-black text-amber-300">
               <CheckCircle2 size={15} />
-              <span>اكتمل بدء التحميل! لإنهاء التثبيت:</span>
+              <span>تم فتح رابط التنزيل. بعد اكتمال التحميل:</span>
             </div>
             <ol className="text-[11px] text-emerald-100/90 list-decimal list-inside space-y-0.5 pr-1">
-              <li>افتح قائمة الإشعارات أو التنزيلات في جوالك.</li>
-              <li>اضغط على ملف <b className="text-amber-300">anis-al-qulub.apk</b> واختر "تثبيت".</li>
-              <li>افتح التطبيق واستمتع بكافة الميزات بملء الشاشة!</li>
+              <li>افتح قائمة الإشعارات أو التنزيلات في هاتفك.</li>
+              <li>اضغط على ملف APK الذي نزّلته واختر «تثبيت».</li>
+              <li>إذا طلب Android الإذن، اسمح للمتصفح بتثبيت التطبيقات من هذا المصدر.</li>
+              <li>بعد اكتمال التثبيت، افتح التطبيق.</li>
             </ol>
           </motion.div>
         )}
