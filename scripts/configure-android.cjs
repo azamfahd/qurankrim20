@@ -763,8 +763,9 @@ public class ApkUpdateManager {
         final String payload = getStateJson();
         activity.runOnUiThread(() -> {
             try {
-                if (activity.bridge != null && activity.bridge.getWebView() != null) {
-                    activity.bridge.getWebView().evaluateJavascript(
+                com.getcapacitor.Bridge bridge = activity.getBridge();
+                if (bridge != null && bridge.getWebView() != null) {
+                    bridge.getWebView().evaluateJavascript(
                         "window.dispatchEvent(new CustomEvent('anis_apk_download_progress', { detail: " + payload + " }));",
                         null
                     );
