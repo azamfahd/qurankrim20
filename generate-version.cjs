@@ -1,5 +1,13 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+
+function computeSha256(filePath) {
+  const hash = crypto.createHash('sha256');
+  const data = fs.readFileSync(filePath);
+  hash.update(data);
+  return hash.digest('hex').toLowerCase();
+}
 
 const publicDir = path.join(__dirname, 'public');
 if (!fs.existsSync(publicDir)) {
@@ -37,26 +45,34 @@ const minNativeVersionCode = Number.isSafeInteger(envMinNative) && envMinNative 
 
 const apkPath = path.join(publicDir, 'app-release.apk');
 let sizeFormatted = existingData.sizeFormatted || '';
+let apkSha256 = typeof existingData.apkSha256 === 'string' ? existingData.apkSha256 : undefined;
 if (fs.existsSync(apkPath)) {
   const sizeBytes = fs.statSync(apkPath).size;
   sizeFormatted = `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB • تحميل وتثبيت مباشر`;
+  apkSha256 = computeSha256(apkPath);
 }
 
 const otaZipPath = path.join(__dirname, 'ota-bundle.zip');
 let otaSizeFormatted = existingData.otaSizeFormatted || 'حزمة OTA سريعة';
+let otaSha256 = typeof existingData.otaSha256 === 'string' ? existingData.otaSha256 : undefined;
 if (fs.existsSync(otaZipPath)) {
   const otaBytes = fs.statSync(otaZipPath).size;
   otaSizeFormatted = `${(otaBytes / (1024 * 1024)).toFixed(1)} MB • تحديث هوائي مباشر`;
+  otaSha256 = computeSha256(otaZipPath);
 }
 
 const defaultApkUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk";
 const defaultOtaUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip";
+const parsedTimestamp = Number(process.env.BUILD_TIMESTAMP);
+const buildTimestamp = Number.isSafeInteger(parsedTimestamp) && parsedTimestamp > 0 ? parsedTimestamp : Date.now();
 
 const versionData = {
   ...existingData,
   version: releaseVersion,
   sizeFormatted,
   otaSizeFormatted,
+  ...(apkSha256 ? { apkSha256 } : {}),
+  ...(otaSha256 ? { otaSha256 } : {}),
   versionCode,
   minNativeVersionCode,
   otaUrl: process.env.VITE_OTA_BUNDLE_URL || defaultOtaUrl,
@@ -69,8 +85,8 @@ const versionData = {
     "وصول التحديثات الجديدة تلقائياً داخل التطبيق عبر الحزمة الهوائية (OTA) بدون متصفح.",
     "لمستخدمي النسخ السابقة التي لم تدعم التحديث الهوائي بعد: حدّث APK مرة واحدة عبر GitHub لتفعيل التحديثات التلقائية."
   ],
-  timestamp: Date.now(),
-  apkUpdated: new Date().toISOString()
+  timestamp: buildTimestamp,
+  apkUpdated: new Date(buildTimestamp).toISOString()
 };
 
 fs.writeFileSync(versionFile, JSON.stringify(versionData, null, 2));

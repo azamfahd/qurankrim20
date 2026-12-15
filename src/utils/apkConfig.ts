@@ -71,6 +71,60 @@ export function setCustomApkUrl(url: string): void {
   }
 }
 
+export const ANDROID_APP_PACKAGE = 'com.anisalqulub.app';
+export const APP_LINKS_OPEN_URL = 'https://qurankrim20.netlify.app/?open=app';
+
+/**
+ * Returns true only when running inside an Android web browser (never inside the native Capacitor APK).
+ */
+export function isAndroidBrowser(): boolean {
+  if (typeof window === 'undefined' || Capacitor.isNativePlatform()) return false;
+  return /android/i.test(window.navigator.userAgent || '');
+}
+
+/**
+ * Attempts to open the installed Android app via verified Android App Links / Intent URI.
+ * If the app is not installed on the device, stays on the web page and invokes onNotInstalled.
+ */
+export function openInstalledAndroidApp(onNotInstalled?: () => void): void {
+  if (typeof window === 'undefined' || Capacitor.isNativePlatform()) return;
+
+  const origin =
+    window.location.origin && window.location.protocol.startsWith('http')
+      ? window.location.origin.replace(/\/$/, '')
+      : 'https://qurankrim20.netlify.app';
+  const fallbackUrl = `${origin}/?app_not_installed=1`;
+
+  if (isAndroidBrowser()) {
+    let settled = false;
+    const cleanup = () => {
+      settled = true;
+      document.removeEventListener('visibilitychange', onVisChange);
+      window.removeEventListener('pagehide', cleanup);
+    };
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') {
+        cleanup();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisChange);
+    window.addEventListener('pagehide', cleanup);
+
+    window.setTimeout(() => {
+      if (!settled && document.visibilityState === 'visible') {
+        cleanup();
+        onNotInstalled?.();
+      }
+    }, 1800);
+
+    const intentUrl = `intent://qurankrim20.netlify.app/?open=app#Intent;scheme=https;package=${ANDROID_APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(fallbackUrl)};end`;
+    window.location.href = intentUrl;
+    return;
+  }
+
+  window.open(APP_LINKS_OPEN_URL, '_blank', 'noopener,noreferrer');
+}
+
 /**
  * Triggers the download or opens the external link for the APK file.
  */

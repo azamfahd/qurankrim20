@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { Menu, User, Calendar, Moon, RefreshCw, BookOpen, Heart, Clock, Scroll, Monitor, Crown } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { getCurrentHijriDate } from '../utils/hijri';
@@ -65,7 +66,8 @@ const Header = React.memo<HeaderProps>(({
       const agriMonths = ["كانون الثاني", "شباط", "آذار", "نيسان", "أيار", "حزيران", "تموز", "آب", "أيلول", "تشرين الأول", "تشرين الثاني", "كانون الأول"];
       setAgriMonth(agriMonths[today.getMonth()]);
 
-      const standalone = window.matchMedia('(display-mode: standalone)').matches ||
+      const standalone = Capacitor.isNativePlatform() ||
+                         window.matchMedia('(display-mode: standalone)').matches ||
                          ('standalone' in window.navigator && (window.navigator as any).standalone) ||
                          localStorage.getItem('anis_pwa_installed') === 'true';
       setIsStandalone(Boolean(standalone));

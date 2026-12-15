@@ -9,7 +9,7 @@ export interface TextCacheProgress {
   total: number;
   completed: number;
   percentage: number;
-  status: 'idle' | 'downloading' | 'completed' | 'error';
+  status: 'idle' | 'downloading' | 'paused' | 'completed' | 'error';
   error?: string;
 }
 
@@ -52,7 +52,7 @@ export interface TafsirCacheProgress {
   completedScholars: number;
   totalScholars: number;
   currentScholarName: string;
-  status: 'idle' | 'downloading' | 'completed' | 'error';
+  status: 'idle' | 'downloading' | 'paused' | 'completed' | 'error';
   scholars: TafsirScholarProgress[];
   error?: string;
 }
@@ -713,13 +713,31 @@ export class QuranDataService {
     };
   }
 
+  private static isNetworkOnline(): boolean {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+    try {
+      const bridge = (window as any)?.AnisBackgroundDownload;
+      if (bridge && typeof bridge.isNetworkAvailable === 'function') {
+        return Boolean(bridge.isNetworkAvailable());
+      }
+    } catch {
+      // Ignore bridge errors
+    }
+    return true;
+  }
+
   /**
    * Helper to fetch JSON payload with retries and timeout
    */
-  private static async fetchJsonWithRetry(url: string, signal?: AbortSignal, retries = 3, timeoutMs = 25000): Promise<any> {
+  private static async fetchJsonWithRetry(url: string, signal?: AbortSignal, retries = 3, timeoutMs = 20000): Promise<any> {
     let lastError: any = null;
     for (let attempt = 1; attempt <= retries; attempt++) {
       if (signal?.aborted) throw new Error('Aborted');
+      if (!this.isNetworkOnline()) {
+        const offlineErr = new Error('NETWORK_OFFLINE');
+        offlineErr.name = 'NetworkOfflineError';
+        throw offlineErr;
+      }
 
       const controller = new AbortController();
       const timerId = setTimeout(() => controller.abort(), timeoutMs);
@@ -740,10 +758,26 @@ export class QuranDataService {
       } catch (err: any) {
         clearTimeout(timerId);
         if (signal) signal.removeEventListener('abort', abortHandler);
-        if (err.name === 'AbortError' || signal?.aborted) throw err;
-        lastError = err;
+        if (err.name === 'AbortError' || signal?.aborted) {
+          if (signal?.aborted) throw err;
+          lastError = new Error('انتهت مهلة الاتصال بالخادم');
+        } else {
+          lastError = err;
+        }
+        if (!this.isNetworkOnline()) {
+          const offlineErr = new Error('NETWORK_OFFLINE');
+          offlineErr.name = 'NetworkOfflineError';
+          throw offlineErr;
+        }
         if (attempt < retries) {
-          await new Promise(r => setTimeout(r, 450 * attempt));
+          await new Promise<void>((resolve) => {
+            const delayTimer = setTimeout(resolve, 350 * attempt);
+            const onAbort = () => {
+              clearTimeout(delayTimer);
+              resolve();
+            };
+            signal?.addEventListener('abort', onAbort, { once: true });
+          });
         }
       }
     }
@@ -892,6 +926,16 @@ export class QuranDataService {
       if (e.name === 'AbortError' || e.message === 'Aborted' || signal?.aborted || e.message?.includes('aborted')) {
         throw e;
       }
+      if (!this.isNetworkOnline() || e.name === 'NetworkOfflineError' || e.message === 'NETWORK_OFFLINE') {
+        onProgress({
+          total,
+          completed: 0,
+          percentage: 0,
+          status: 'paused',
+          error: 'انقطع الإنترنت — سيكتمل تحميل المصحف تلقائياً فور عودة الاتصال'
+        });
+        return;
+      }
       console.error('Failed to download Mushaf text:', e);
       onProgress({
         total,
@@ -962,13 +1006,17 @@ export class QuranDataService {
           state.status = 'completed';
           return;
         }
+        if (!this.isNetworkOnline()) {
+          state.status = 'pending';
+          return;
+        }
 
         state.status = 'downloading';
         activeScholarName = config.name;
         emit('downloading');
 
         try {
-          const tafsirData = await this.fetchJsonWithRetry(`${API_BASE}/quran/${config.id}`, signal, 3, 40000);
+          const tafsirData = await this.fetchJsonWithRetry(`${API_BASE}/quran/${config.id}`, signal, 3, 35000);
           if (signal?.aborted) throw new Error('Aborted');
 
           if (!tafsirData?.data?.surahs || !Array.isArray(tafsirData.data.surahs)) {
@@ -981,7 +1029,7 @@ export class QuranDataService {
           );
 
           const surahs: any[] = tafsirData.data.surahs;
-          const CHUNK_SIZE = 24;
+          const CHUNK_SIZE = 32;
           for (let i = 0; i < surahs.length; i += CHUNK_SIZE) {
             if (signal?.aborted) throw new Error('Aborted');
             const chunk = surahs.slice(i, i + CHUNK_SIZE);
@@ -1004,6 +1052,11 @@ export class QuranDataService {
           emit('downloading');
         } catch (err: any) {
           if (signal?.aborted || err?.name === 'AbortError' || err?.message === 'Aborted') throw err;
+          if (!this.isNetworkOnline() || err?.name === 'NetworkOfflineError' || err?.message === 'NETWORK_OFFLINE') {
+            state.status = 'pending';
+            emit('downloading');
+            return;
+          }
           console.warn(`Bulk tafsir download error for ${config.id}:`, err);
           state.status = 'error';
           emit('downloading');
@@ -1014,6 +1067,10 @@ export class QuranDataService {
         if (signal?.aborted) throw new Error('Aborted');
         if (state.completedSurahs >= 114) {
           state.status = 'completed';
+          return;
+        }
+        if (!this.isNetworkOnline()) {
+          state.status = 'pending';
           return;
         }
 
@@ -1037,8 +1094,9 @@ export class QuranDataService {
         }
 
         let failedCount = 0;
+        let stoppedOffline = false;
         let queueIdx = 0;
-        const CONCURRENCY = 10;
+        const CONCURRENCY = 6;
 
         const fetchSurahPayload = async (surahNum: number): Promise<any> => {
           const surahMeta = SURAHS_STATIC_LIST.find((item) => item.number === surahNum);
@@ -1048,7 +1106,7 @@ export class QuranDataService {
           if (config.cdnSlug) {
             try {
               const cdnUrl = `https://cdn.jsdelivr.net/gh/spa5k/tafsir_api@main/tafsir/${config.cdnSlug}/${surahNum}.json`;
-              const arr = await this.fetchJsonWithRetry(cdnUrl, signal, 2, 18000);
+              const arr = await this.fetchJsonWithRetry(cdnUrl, signal, 2, 16000);
               if (Array.isArray(arr) && arr.length > 0) {
                 return {
                   code: 200,
@@ -1068,13 +1126,14 @@ export class QuranDataService {
               }
             } catch (cdnErr: any) {
               if (signal?.aborted || cdnErr?.name === 'AbortError' || cdnErr?.message === 'Aborted') throw cdnErr;
+              if (cdnErr?.name === 'NetworkOfflineError' || !this.isNetworkOnline()) throw cdnErr;
             }
           }
 
           // Secondary fallback: Quran.com v4 chapter endpoint
           if (config.quranComId) {
             const qcUrl = `https://api.quran.com/api/v4/tafsirs/${config.quranComId}/by_chapter/${surahNum}?per_page=300`;
-            const qcJson = await this.fetchJsonWithRetry(qcUrl, signal, 2, 22000);
+            const qcJson = await this.fetchJsonWithRetry(qcUrl, signal, 2, 18000);
             if (Array.isArray(qcJson?.tafsirs) && qcJson.tafsirs.length > 0) {
               return {
                 code: 200,
@@ -1102,8 +1161,12 @@ export class QuranDataService {
         };
 
         const worker = async () => {
-          while (queueIdx < missingSurahs.length) {
+          while (queueIdx < missingSurahs.length && !stoppedOffline) {
             if (signal?.aborted) throw new Error('Aborted');
+            if (!this.isNetworkOnline()) {
+              stoppedOffline = true;
+              break;
+            }
             const surahNum = missingSurahs[queueIdx++];
             try {
               const payload = await fetchSurahPayload(surahNum);
@@ -1118,21 +1181,26 @@ export class QuranDataService {
               }
             } catch (err: any) {
               if (signal?.aborted || err?.name === 'AbortError' || err?.message === 'Aborted') throw err;
+              if (!this.isNetworkOnline() || err?.name === 'NetworkOfflineError') {
+                stoppedOffline = true;
+                break;
+              }
               failedCount++;
             }
           }
         };
 
         await Promise.all(Array.from({ length: Math.min(CONCURRENCY, missingSurahs.length) }, () => worker()));
-        state.status = state.completedSurahs >= 114 && failedCount === 0 ? 'completed' : (state.completedSurahs >= 114 ? 'completed' : 'error');
+        state.status = state.completedSurahs >= 114 ? 'completed' : (stoppedOffline || !this.isNetworkOnline() ? 'pending' : (failedCount > 0 ? 'error' : 'pending'));
         emit('downloading');
       };
 
-      // Phase A: Fast Bulk Scholars in batches of 3
+      // Phase A: Fast Bulk Scholars in batches of 4
       const bulkConfigs = TAFSIR_DOWNLOAD_CATALOG.filter((c) => c.mode === 'bulk');
-      for (let i = 0; i < bulkConfigs.length; i += 3) {
+      for (let i = 0; i < bulkConfigs.length; i += 4) {
         if (signal?.aborted) throw new Error('Aborted');
-        const batch = bulkConfigs.slice(i, i + 3);
+        if (!this.isNetworkOnline()) break;
+        const batch = bulkConfigs.slice(i, i + 4);
         await Promise.all(
           batch.map((cfg) => {
             const st = scholarStates.find((s) => s.id === cfg.id)!;
@@ -1141,21 +1209,27 @@ export class QuranDataService {
         );
       }
 
-      // Phase B: Rich Per-Chapter Scholars (Al-Saadi, Ibn Kathir, Al-Tabari) via fast CDN parallel workers
-      const surahCdnConfigs = TAFSIR_DOWNLOAD_CATALOG.filter((c) => c.mode === 'surah_cdn');
-      for (const cfg of surahCdnConfigs) {
-        if (signal?.aborted) throw new Error('Aborted');
-        const st = scholarStates.find((s) => s.id === cfg.id)!;
-        await downloadSurahCdnScholar(cfg, st);
+      // Phase B: Rich Per-Chapter Scholars (Al-Saadi, Ibn Kathir, Al-Tabari) in parallel via fast CDN workers
+      if (this.isNetworkOnline() && !signal?.aborted) {
+        const surahCdnConfigs = TAFSIR_DOWNLOAD_CATALOG.filter((c) => c.mode === 'surah_cdn');
+        await Promise.all(
+          surahCdnConfigs.map((cfg) => {
+            const st = scholarStates.find((s) => s.id === cfg.id)!;
+            return downloadSurahCdnScholar(cfg, st);
+          })
+        );
       }
 
       const allComplete = scholarStates.every((s) => s.completedSurahs >= 114);
       if (allComplete) {
         activeScholarName = 'تم اكتمال جميع التفاسير';
         emit('completed');
+      } else if (!this.isNetworkOnline() || scholarStates.some((s) => s.status === 'pending' && s.completedSurahs < 114)) {
+        activeScholarName = 'بانتظار عودة الإنترنت للمواصلة...';
+        emit('paused', 'توقف التحميل مؤقتاً عند انقطاع الإنترنت — سيكمل تلقائياً من السور المتبقية فور عودته.');
       } else {
         const failedScholars = scholarStates.filter((s) => s.completedSurahs < 114).map((s) => s.name);
-        emit('error', `تعذر إكمال بعض التفاسير (${failedScholars.join('، ')}). يمكنك الضغط مجدداً لاستكمال الناقص فقط.`);
+        emit('paused', `توقف التحميل عند (${failedScholars.join('، ')}) — ستتم إعادة المحاولة تلقائياً لاستكمال الناقص فقط.`);
       }
     } catch (e: any) {
       if (e.name === 'AbortError' || e.message === 'Aborted' || signal?.aborted || e.message?.includes('aborted')) {
@@ -1163,16 +1237,19 @@ export class QuranDataService {
       }
       console.error('Failed to download all Tafsirs:', e);
       const current = await this.checkTafsirsCacheStatus();
+      const offline = !this.isNetworkOnline() || e.name === 'NetworkOfflineError';
       onProgress({
         total: current.totalSurahs,
         completed: current.completedSurahs,
         percentage: current.totalSurahs > 0 ? Math.round((current.completedSurahs / current.totalSurahs) * 100) : 0,
         completedScholars: current.completedScholars,
         totalScholars: current.totalScholars,
-        currentScholarName: 'حدث خطأ',
-        status: 'error',
+        currentScholarName: offline ? 'بانتظار الإنترنت للمواصلة' : 'توقف مؤقت',
+        status: offline ? 'paused' : 'error',
         scholars: current.scholars,
-        error: e.message || 'حدث خطأ أثناء تحميل التفاسير.'
+        error: offline
+          ? 'انقطع الإنترنت — محفوظ التقدم وسيتم المواصلة تلقائياً عند عودة الشبكة.'
+          : (e.message || 'حدث خطأ أثناء تحميل التفاسير.')
       });
     }
   }

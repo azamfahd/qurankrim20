@@ -1,5 +1,8 @@
 /api/version /version.json 200!
 /api/system/version /version.json 200!
+/api/ai/chat /.netlify/functions/ai-chat 200!
+/api/ai/key /.netlify/functions/ai-key 200!
+/api/ai/status /.netlify/functions/ai-chat 200!
 /app-release.apk https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk 302!
 /ota-bundle.zip https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip 302!
 /api/* https://ais-pre-imufz5jbfygi72mp53f7ga-119789279212.europe-west2.run.app/api/:splat 200!

@@ -190,50 +190,12 @@ export const SurahSettingsModal: React.FC = () => {
       }));
       return;
     }
-    const taskId = `quran-full-surah-${surahNum}-${reciter}`;
-    const initialPct = partialStatus && partialStatus.totalBytes > 0
-      ? Math.min(99, Math.round((partialStatus.loadedBytes / partialStatus.totalBytes) * 100))
-      : 0;
-    DownloadManager.addTask({
-      id: taskId,
-      title: `ملف سورة ${cleanName} الكامل - ${currentReciterObj.name}`,
-      type: 'quran-full-surah',
-      payload: { surahNumber: surahNum, reciterId: reciter },
-      totalItems: 100,
-      initialProgress: initialPct,
-      loadedBytes: partialStatus?.loadedBytes || 0,
-      totalBytes: partialStatus?.totalBytes || 0,
-      execute: async (task, signal) => {
-        const ok = await AudioCacheService.downloadFullSurahFile(
-          surahNum,
-          reciter,
-          (prog) => {
-            DownloadManager.updateProgress(task.id, prog.percentage, 100, prog.percentage, prog.loadedBytes, prog.totalBytes);
-            setFullSurahProgress(prog);
-            if (prog.status === 'paused' && !signal.aborted) {
-              DownloadManager.pauseTask(task.id, prog.error || 'انقطع الاتصال — محفوظ للمواصلة', false);
-              AudioCacheService.getPartialDownloadStatus(reciter, surahNum).then(setPartialStatus);
-            } else if (prog.status === 'completed') {
-              AudioCacheService.getFullSurahOfflineStatus(reciter, surahNum).then(setFullSurahOfflineStatus);
-              setPartialStatus(null);
-              setTimeout(() => setFullSurahProgress(null), 3500);
-            } else if (prog.status === 'error') {
-              AudioCacheService.getPartialDownloadStatus(reciter, surahNum).then(setPartialStatus);
-            }
-          },
-          signal
-        );
-        if (!ok && !signal.aborted) {
-          const latestPartial = await AudioCacheService.getPartialDownloadStatus(reciter, surahNum);
-          if (latestPartial && latestPartial.loadedBytes > 0) {
-            setPartialStatus(latestPartial);
-            DownloadManager.pauseTask(task.id, 'توقف مؤقت — اضغط للمواصلة من حيث توقف', false);
-            return;
-          }
-          throw new Error('تعذر إكمال التحميل');
-        }
-      }
-    });
+    DownloadManager.enqueueFullSurah(
+      surahNum,
+      reciter,
+      `سورة ${cleanName} - ${currentReciterObj.name}`,
+      partialStatus
+    );
   };
 
   const handlePauseFullSurahDownload = () => {

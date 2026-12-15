@@ -58,7 +58,8 @@ function versionGeneratorPlugin() {
     name: 'version-generator-plugin',
     generateBundle(options: any, bundle: any) {
       try {
-        const buildTimestamp = Date.now();
+        const parsedEnvTs = Number(process.env.BUILD_TIMESTAMP);
+        const buildTimestamp = Number.isSafeInteger(parsedEnvTs) && parsedEnvTs > 0 ? parsedEnvTs : Date.now();
         const publicDir = path.resolve(process.cwd(), 'public');
         const versionFile = path.join(publicDir, 'version.json');
         const defaultApkUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk";

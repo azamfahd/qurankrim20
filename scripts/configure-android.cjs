@@ -66,24 +66,36 @@ function configureAndroid() {
     );
   }
 
-  // 4. Ensure deep link intent-filter inside MainActivity
+  // 4. Ensure deep link & Android App Links intent-filters inside MainActivity
   if (!manifestContent.includes('android:scheme="com.anisalqulub.app"')) {
     // Remove old scheme if present
     manifestContent = manifestContent.replace(/<intent-filter[\s\S]*?android:scheme="com\.anis\.qulub"[\s\S]*?<\/intent-filter>/g, '');
 
-    const intentFilter = `
+    const authIntentFilter = `
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="com.anisalqulub.app" android:host="auth" />
             </intent-filter>`;
-    
+
     // Insert before closing tag of MainActivity </activity>
-    manifestContent = manifestContent.replace('</activity>', `${intentFilter}\n        </activity>`);
+    manifestContent = manifestContent.replace('</activity>', `${authIntentFilter}\n        </activity>`);
   }
 
-  // 4b. Register QuranBackgroundService for mediaPlayback foreground service
+  if (!manifestContent.includes('android:host="qurankrim20.netlify.app"')) {
+    const appLinksIntentFilter = `
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="qurankrim20.netlify.app" />
+            </intent-filter>`;
+
+    manifestContent = manifestContent.replace('</activity>', `${appLinksIntentFilter}\n        </activity>`);
+  }
+
+  // 4b. Register QuranBackgroundService (mediaPlayback) & QuranDownloadService (dataSync)
   if (!manifestContent.includes('QuranBackgroundService')) {
     const serviceDeclaration = `
         <service
@@ -92,6 +104,16 @@ function configureAndroid() {
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />`;
     manifestContent = manifestContent.replace('</application>', `${serviceDeclaration}\n    </application>`);
+  }
+
+  if (!manifestContent.includes('QuranDownloadService')) {
+    const downloadServiceDeclaration = `
+        <service
+            android:name=".QuranDownloadService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />`;
+    manifestContent = manifestContent.replace('</application>', `${downloadServiceDeclaration}\n    </application>`);
   }
 
   fs.writeFileSync(manifestPath, manifestContent, 'utf8');
@@ -409,12 +431,15 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
+import java.util.Locale;
 
 public class ApkUpdateManager {
     private final MainActivity activity;
 
     private volatile String status = "idle"; // idle | downloading | ready | permission_required | installing | error | cancelled
     private volatile String currentUrl = "";
+    private volatile String expectedSha256 = "";
     private volatile long loadedBytes = 0L;
     private volatile long totalBytes = 0L;
     private volatile int percent = 0;
@@ -469,6 +494,10 @@ public class ApkUpdateManager {
     }
 
     public synchronized void startDownload(final String url, final boolean autoInstall) {
+        startDownload(url, autoInstall, "");
+    }
+
+    public synchronized void startDownload(final String url, final boolean autoInstall, final String sha256Hex) {
         if (url == null || url.trim().isEmpty()) {
             status = "error";
             errorMessage = "رابط حزمة التحديث غير صالح.";
@@ -477,10 +506,12 @@ public class ApkUpdateManager {
         }
 
         final String targetUrl = url.trim();
+        final String cleanSha256 = sha256Hex != null ? sha256Hex.trim().toLowerCase(Locale.US) : "";
+        final String normalizedSha256 = cleanSha256.matches("^[0-9a-f]{64}$") ? cleanSha256 : "";
         this.autoInstallOnComplete = autoInstall;
 
         if ("downloading".equals(status) && downloadThread != null && downloadThread.isAlive()) {
-            if (targetUrl.equals(currentUrl)) {
+            if (targetUrl.equals(currentUrl) && normalizedSha256.equals(expectedSha256)) {
                 emitState();
                 return;
             }
@@ -488,7 +519,7 @@ public class ApkUpdateManager {
         }
 
         File existingApk = getTargetApkFile();
-        if ("ready".equals(status) && targetUrl.equals(currentUrl) && isValidApkFile(existingApk)) {
+        if ("ready".equals(status) && targetUrl.equals(currentUrl) && normalizedSha256.equals(expectedSha256) && isValidApkFile(existingApk) && verifySha256(existingApk, normalizedSha256)) {
             loadedBytes = existingApk.length();
             totalBytes = existingApk.length();
             percent = 100;
@@ -501,6 +532,7 @@ public class ApkUpdateManager {
 
         cancelRequested = false;
         currentUrl = targetUrl;
+        expectedSha256 = normalizedSha256;
         status = "downloading";
         loadedBytes = 0L;
         totalBytes = 0L;
@@ -508,7 +540,7 @@ public class ApkUpdateManager {
         errorMessage = "";
         emitState();
 
-        downloadThread = new Thread(() -> runDownloadLoop(targetUrl), "AnisApkDownloadThread");
+        downloadThread = new Thread(() -> runDownloadLoop(targetUrl, normalizedSha256), "AnisApkDownloadThread");
         downloadThread.start();
     }
 
@@ -601,7 +633,31 @@ public class ApkUpdateManager {
         }
     }
 
-    private void runDownloadLoop(String initialUrl) {
+    private boolean verifySha256(File file, String expectedHex) {
+        if (expectedHex == null || expectedHex.isEmpty()) {
+            return true;
+        }
+        try (InputStream fis = new BufferedInputStream(new FileInputStream(file), 32768)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[32768];
+            int n;
+            while ((n = fis.read(buffer)) != -1) {
+                digest.update(buffer, 0, n);
+            }
+            byte[] hashBytes = digest.digest();
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : hashBytes) {
+                String h = Integer.toHexString(0xff & b);
+                if (h.length() == 1) sb.append('0');
+                sb.append(h);
+            }
+            return expectedHex.equalsIgnoreCase(sb.toString());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void runDownloadLoop(String initialUrl, String expectedHashHex) {
         HttpURLConnection conn = null;
         File targetApk = getTargetApkFile();
         File partFile = new File(targetApk.getParentFile(), "app-release.apk.part");
@@ -706,6 +762,11 @@ public class ApkUpdateManager {
                 throw new Exception("الملف المحمّل غير مكتمل أو تالف.");
             }
 
+            if (!verifySha256(partFile, expectedHashHex)) {
+                partFile.delete();
+                throw new Exception("تعذر التحقق من سلامة حزمة التحديث (SHA-256 غير مطابق). يرجى إعادة المحاولة.");
+            }
+
             if (targetApk.exists()) {
                 targetApk.delete();
             }
@@ -776,9 +837,202 @@ public class ApkUpdateManager {
 }
 `;
 
+        const downloadServiceJava = `package ${packageName};
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.net.wifi.WifiManager;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.PowerManager;
+
+public class QuranDownloadService extends Service {
+    public static final String CHANNEL_ID = "anis_background_downloads";
+    public static final int NOTIFICATION_ID = 9002;
+    public static final String ACTION_START = "com.anisalqulub.app.ACTION_START_DOWNLOAD";
+    public static final String ACTION_STOP = "com.anisalqulub.app.ACTION_STOP_DOWNLOAD";
+    public static volatile boolean isDownloadActive = false;
+
+    private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
+    private String currentTitle = "أنيس القلوب";
+    private String currentDetail = "جاري الحفظ للعمل بدون إنترنت...";
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createNotificationChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : ACTION_START;
+        if (ACTION_STOP.equals(action)) {
+            isDownloadActive = false;
+            releaseLocks();
+            stopForegroundCompat();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        if (intent != null) {
+            String t = intent.getStringExtra("title");
+            String d = intent.getStringExtra("detail");
+            if (t != null && !t.trim().isEmpty()) currentTitle = t;
+            if (d != null && !d.trim().isEmpty()) currentDetail = d;
+        }
+
+        isDownloadActive = true;
+        acquireLocks();
+
+        Notification notification = buildNotification(currentTitle, currentDetail);
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+
+        return START_STICKY;
+    }
+
+    private Notification buildNotification(String title, String detail) {
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+        PendingIntent contentPendingIntent = PendingIntent.getActivity(this, 2, openIntent, piFlags);
+
+        int iconRes = getApplicationInfo().icon != 0 ? getApplicationInfo().icon : android.R.drawable.stat_sys_download;
+
+        Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+            ? new Notification.Builder(this, CHANNEL_ID)
+            : new Notification.Builder(this);
+
+        builder
+            .setContentTitle(title)
+            .setContentText(detail)
+            .setSmallIcon(iconRes)
+            .setContentIntent(contentPendingIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_PROGRESS);
+
+        if (Build.VERSION.SDK_INT >= 33) {
+            builder.setSilent(true);
+        }
+        if (Build.VERSION.SDK_INT < 26) {
+            builder.setPriority(Notification.PRIORITY_MIN);
+        }
+
+        return builder.build();
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager != null) {
+                NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID,
+                    "التحميل الصامت في الخلفية",
+                    NotificationManager.IMPORTANCE_MIN
+                );
+                channel.setDescription("مواصلة تحميل المصحف والتلاوات والتفاسير بهدوء في الخلفية");
+                channel.setSound(null, null);
+                channel.enableVibration(false);
+                channel.setShowBadge(false);
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private void acquireLocks() {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AnisAlQulub::BackgroundDownloadWakeLock");
+                    wakeLock.setReferenceCounted(false);
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire(6 * 60 * 60 * 1000L);
+            }
+        } catch (Exception ignored) {}
+
+        try {
+            if (wifiLock == null) {
+                WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    int mode = Build.VERSION.SDK_INT >= 29
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = wm.createWifiLock(mode, "AnisAlQulub::DownloadWifiLock");
+                    wifiLock.setReferenceCounted(false);
+                }
+            }
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseLocks() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {}
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void stopForegroundCompat() {
+        if (Build.VERSION.SDK_INT >= 24) {
+            stopForeground(Service.STOP_FOREGROUND_REMOVE);
+        } else {
+            stopForeground(true);
+        }
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        isDownloadActive = false;
+        releaseLocks();
+        stopForegroundCompat();
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
+    public void onDestroy() {
+        isDownloadActive = false;
+        releaseLocks();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}
+`;
+
         const mainActivityJava = `package ${packageName};
 
+import android.content.Context;
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.JavascriptInterface;
@@ -800,6 +1054,7 @@ public class MainActivity extends BridgeActivity {
                 WebView webView = this.bridge.getWebView();
                 webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
                 webView.addJavascriptInterface(new BackgroundAudioBridge(), "AnisBackgroundAudio");
+                webView.addJavascriptInterface(new BackgroundDownloadBridge(), "AnisBackgroundDownload");
                 webView.addJavascriptInterface(new InAppApkUpdaterBridge(), "AnisApkUpdater");
             }
         } catch (Exception ignored) {}
@@ -811,13 +1066,22 @@ public class MainActivity extends BridgeActivity {
         if (apkUpdateManager != null) {
             apkUpdateManager.onActivityResumed();
         }
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                this.bridge.getWebView().evaluateJavascript(
+                    "window.dispatchEvent(new Event('anis_app_resumed'));",
+                    null
+                );
+            }
+        } catch (Exception ignored) {}
     }
 
     @Override
     public void onPause() {
         super.onPause();
         try {
-            if (QuranBackgroundService.isAudioActive && this.bridge != null && this.bridge.getWebView() != null) {
+            if ((QuranBackgroundService.isAudioActive || QuranDownloadService.isDownloadActive)
+                && this.bridge != null && this.bridge.getWebView() != null) {
                 this.bridge.getWebView().onResume();
                 this.bridge.getWebView().resumeTimers();
             }
@@ -828,7 +1092,8 @@ public class MainActivity extends BridgeActivity {
     public void onStop() {
         super.onStop();
         try {
-            if (QuranBackgroundService.isAudioActive && this.bridge != null && this.bridge.getWebView() != null) {
+            if ((QuranBackgroundService.isAudioActive || QuranDownloadService.isDownloadActive)
+                && this.bridge != null && this.bridge.getWebView() != null) {
                 this.bridge.getWebView().onResume();
                 this.bridge.getWebView().resumeTimers();
             }
@@ -840,7 +1105,9 @@ public class MainActivity extends BridgeActivity {
         try {
             if (isFinishing()) {
                 QuranBackgroundService.isAudioActive = false;
+                QuranDownloadService.isDownloadActive = false;
                 stopService(new Intent(this, QuranBackgroundService.class));
+                stopService(new Intent(this, QuranDownloadService.class));
             }
         } catch (Exception ignored) {}
         super.onDestroy();
@@ -895,6 +1162,62 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private class BackgroundDownloadBridge {
+        @JavascriptInterface
+        public void start(String title, String detail) {
+            try {
+                Intent serviceIntent = new Intent(MainActivity.this, QuranDownloadService.class);
+                serviceIntent.setAction(QuranDownloadService.ACTION_START);
+                serviceIntent.putExtra("title", title != null ? title : "أنيس القلوب");
+                serviceIntent.putExtra("detail", detail != null ? detail : "جاري الحفظ في الخلفية...");
+                if (Build.VERSION.SDK_INT >= 26) {
+                    startForegroundService(serviceIntent);
+                } else {
+                    startService(serviceIntent);
+                }
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void update(String title, String detail) {
+            if (QuranDownloadService.isDownloadActive) {
+                start(title, detail);
+            }
+        }
+
+        @JavascriptInterface
+        public void stop() {
+            try {
+                QuranDownloadService.isDownloadActive = false;
+                stopService(new Intent(MainActivity.this, QuranDownloadService.class));
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public boolean isActive() {
+            return QuranDownloadService.isDownloadActive;
+        }
+
+        @JavascriptInterface
+        public boolean isNetworkAvailable() {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm == null) return true;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    Network net = cm.getActiveNetwork();
+                    if (net == null) return false;
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                    return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+                } else {
+                    NetworkInfo info = cm.getActiveNetworkInfo();
+                    return info != null && info.isConnected();
+                }
+            } catch (Exception e) {
+                return true;
+            }
+        }
+    }
+
     private class InAppApkUpdaterBridge {
         @JavascriptInterface
         public boolean isAvailable() {
@@ -905,6 +1228,13 @@ public class MainActivity extends BridgeActivity {
         public void startDownload(String url, boolean autoInstall) {
             if (apkUpdateManager != null) {
                 apkUpdateManager.startDownload(url, autoInstall);
+            }
+        }
+
+        @JavascriptInterface
+        public void startDownloadVerified(String url, boolean autoInstall, String expectedSha256) {
+            if (apkUpdateManager != null) {
+                apkUpdateManager.startDownload(url, autoInstall, expectedSha256);
             }
         }
 
@@ -943,9 +1273,10 @@ public class MainActivity extends BridgeActivity {
 `;
 
         fs.writeFileSync(path.join(javaDir, 'QuranBackgroundService.java'), serviceJava, 'utf8');
+        fs.writeFileSync(path.join(javaDir, 'QuranDownloadService.java'), downloadServiceJava, 'utf8');
         fs.writeFileSync(path.join(javaDir, 'ApkUpdateManager.java'), apkUpdateManagerJava, 'utf8');
         fs.writeFileSync(mainActPath, mainActivityJava, 'utf8');
-        console.log(`✅ Configured QuranBackgroundService, ApkUpdateManager & MainActivity bridges in ${javaDir}`);
+        console.log(`✅ Configured QuranBackgroundService, QuranDownloadService, ApkUpdateManager & MainActivity bridges in ${javaDir}`);
       }
     }
   } catch (mainActErr) {

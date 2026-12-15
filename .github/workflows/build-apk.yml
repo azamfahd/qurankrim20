@@ -41,6 +41,7 @@ jobs:
 
       - name: Build Web Application
         run: |
+          echo "BUILD_TIMESTAMP=$(date +%s000)" >> "$GITHUB_ENV"
           npm run build
           rm -rf dist/audio
 

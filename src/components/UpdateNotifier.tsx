@@ -28,7 +28,7 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
 
     // Automatically download & stage compatible Native OTA bundles silently in background on Android APK
     if (syncResult.isNativeOta && otaUrl) {
-      void downloadAndStageOtaUpdate(otaUrl, syncResult.remoteVersion).then((res) => {
+      void downloadAndStageOtaUpdate(otaUrl, syncResult.remoteVersion, undefined, syncResult.data.otaSha256).then((res) => {
         if (res.success && !res.alreadyDownloaded) {
           window.dispatchEvent(new CustomEvent('app-ota-ready', { detail: { version: syncResult.remoteVersion, bundleId: res.bundleId } }));
         }
@@ -56,6 +56,8 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
       downloadUrl: syncResult.data.downloadUrl || syncResult.data.updateUrl || GITHUB_RELEASE_APK_URL,
       otaUrl,
       otaSizeFormatted: syncResult.data.otaSizeFormatted,
+      apkSha256: syncResult.data.apkSha256,
+      otaSha256: syncResult.data.otaSha256,
       apkSize: syncResult.data.apkSize || 'APK رسمي',
       sizeFormatted: syncResult.data.sizeFormatted || 'تحميل وتثبيت مباشر داخل التطبيق',
       timestamp: syncResult.data.timestamp || Date.now()

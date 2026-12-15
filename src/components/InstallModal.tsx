@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { X, Download, Share2, Smartphone, Globe, CheckCircle2, Apple, ShieldCheck, Zap, Info, Monitor } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { X, Download, Share2, Smartphone, Globe, CheckCircle2, Apple, ShieldCheck, Zap, Info, Monitor, ExternalLink } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { triggerApkDownload, APP_VERSION } from '../utils/apkConfig';
+import { triggerApkDownload, APP_VERSION, isAndroidBrowser, openInstalledAndroidApp } from '../utils/apkConfig';
 
 interface InstallModalProps {
   isOpen: boolean;
@@ -15,10 +16,13 @@ export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, onS
   const [isDesktop, setIsDesktop] = useState(false);
   const [activeTab, setActiveTab] = useState<'apk' | 'pwa' | 'ios'>('apk');
   const [isInstalled, setIsInstalled] = useState(false);
+  const [appNotInstalledNotice, setAppNotInstalledNotice] = useState(false);
+  const isAndroidWeb = isAndroidBrowser();
 
   useEffect(() => {
-    // Check if running in standalone
-    const isStandalone = window.matchMedia('(display-mode: standalone)').matches || 
+    // Check if running in native APK or standalone PWA
+    const isStandalone = Capacitor.isNativePlatform() ||
+                         window.matchMedia('(display-mode: standalone)').matches || 
                          window.matchMedia('(display-mode: fullscreen)').matches ||
                          ('standalone' in window.navigator && (window.navigator as any).standalone) ||
                          document.referrer.includes('android-app://') ||
@@ -70,7 +74,16 @@ export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, onS
     }
   };
 
+  const handleOpenApp = () => {
+    setAppNotInstalledNotice(false);
+    openInstalledAndroidApp(() => {
+      setAppNotInstalledNotice(true);
+      onShowToast?.('التطبيق غير مثبّت بعد على هذا الجهاز؛ يمكنك تنزيل APK أدناه.', 'info');
+    });
+  };
+
   const handleDownloadApk = () => {
+    setAppNotInstalledNotice(false);
     triggerApkDownload(onShowToast, APP_VERSION);
   };
 
@@ -90,6 +103,8 @@ export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, onS
       if (onShowToast) onShowToast('تم نسخ رابط التطبيق للحافظة بنجاح', 'success');
     }
   };
+
+  if (Capacitor.isNativePlatform()) return null;
 
   return (
     <AnimatePresence>
@@ -274,8 +289,26 @@ export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, onS
                   </div>
                 </div>
 
-                {/* Primary APK Download Action */}
-                <div className="space-y-2">
+                {/* Primary APK Actions: Open if installed OR Download APK */}
+                <div className="space-y-2.5">
+                  {isAndroidWeb && (
+                    <button
+                      type="button"
+                      onClick={handleOpenApp}
+                      className="w-full flex items-center justify-center gap-2.5 px-5 py-3.5 rounded-2xl bg-emerald-600/90 hover:bg-emerald-500 text-white font-black text-sm transition-all shadow-lg active:scale-98 cursor-pointer border border-emerald-300/50"
+                    >
+                      <ExternalLink size={18} />
+                      <span>فتح التطبيق مباشرة (إذا كان مثبتًا)</span>
+                    </button>
+                  )}
+
+                  {appNotInstalledNotice && (
+                    <div className="p-3 rounded-2xl bg-amber-500/15 border border-amber-400/40 text-xs text-amber-200 flex items-start gap-2 leading-relaxed">
+                      <Info size={15} className="text-amber-300 shrink-0 mt-0.5" />
+                      <span>لم يفتح التطبيق لأن الحزمة غير مثبتة على جهازك بعد. اضغط على «تنزيل ملف APK» ثم ثبّته من إشعار التنزيلات.</span>
+                    </div>
+                  )}
+
                   <button
                     onClick={handleDownloadApk}
                     className="w-full group relative overflow-hidden flex items-center justify-between gap-3 px-5 py-4 rounded-2xl text-white font-black transition-all duration-300 transform hover:-translate-y-0.5 active:translate-y-0 cursor-pointer shadow-xl border border-emerald-400/50"
@@ -290,19 +323,19 @@ export const InstallModal: React.FC<InstallModalProps> = ({ isOpen, onClose, onS
                       </div>
                       <div className="text-right">
                         <div className="text-sm sm:text-base font-black text-white">تحميل ملف الـ APK المباشر</div>
-                        <p className="text-[10px] text-emerald-200/80 font-medium">حجم خفيف وسريع • تثبيت فوري</p>
+                        <p className="text-[10px] text-emerald-200/80 font-medium">بعد التنزيل، يطلب Android تأكيد التثبيت</p>
                       </div>
                     </div>
 
                     <span className="px-3 py-1.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-black shrink-0 shadow-sm border border-amber-200/60">
-                      تحميل الآن
+                      تنزيل الآن
                     </span>
                   </button>
 
                   <div className="flex items-center justify-between px-2 pt-1 text-[11px] text-slate-400">
                     <span className="flex items-center gap-1.5">
                       <Info size={13} className="text-amber-400" />
-                      <span>بعد التحميل، افتح الملف واضغط "تثبيت"</span>
+                      <span>بعد التنزيل، افتح الملف واضغط "تثبيت"</span>
                     </span>
                     <button
                       onClick={handleShareApp}

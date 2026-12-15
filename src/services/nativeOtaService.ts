@@ -127,7 +127,8 @@ export function getStagedOtaBundle(): { version: string; bundleId: string } | nu
 export async function downloadAndStageOtaUpdate(
   otaUrl: string,
   targetVersion: string,
-  onProgress?: OtaProgressCallback
+  onProgress?: OtaProgressCallback,
+  expectedChecksum?: string
 ): Promise<OtaDownloadStageResult> {
   if (!isNativeOtaSupported()) {
     return { success: false, error: 'CapacitorUpdater plugin is not available in this APK build.' };
@@ -199,6 +200,9 @@ export async function downloadAndStageOtaUpdate(
         ])
       );
 
+      const rawChecksum = typeof expectedChecksum === 'string' ? expectedChecksum.trim().toLowerCase() : '';
+      const cleanChecksum = /^[0-9a-f]{64}$/.test(rawChecksum) ? rawChecksum : undefined;
+
       let downloaded: BundleInfo | null = null;
       let lastDownloadErr: any = null;
       for (const candidateUrl of candidateUrls) {
@@ -206,6 +210,7 @@ export async function downloadAndStageOtaUpdate(
           downloaded = await CapacitorUpdater.download({
             url: candidateUrl,
             version: cleanVersion,
+            ...(cleanChecksum ? { checksum: cleanChecksum } : {}),
           });
           if (downloaded?.id && downloaded.status !== 'error') {
             break;

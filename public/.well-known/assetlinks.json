@@ -3,9 +3,9 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
-      "package_name": "app.azamfahd.qurankrim20.twa",
+      "package_name": "com.anisalqulub.app",
       "sha256_cert_fingerprints": [
-        "D6:44:DF:05:E8:BA:8F:FD:B6:07:AD:03:48:7F:95:49:96:2A:A7:4A:F7:7F:C2:62:7A:E5:F5:E3:56:E5:10:39"
+        "02:92:D9:37:75:7B:D4:C3:31:A1:E7:C0:8C:FA:DD:E4:8F:63:A5:3A:E3:0E:55:CC:9A:BF:57:BF:1B:00:8A:2D"
       ]
     }
   }

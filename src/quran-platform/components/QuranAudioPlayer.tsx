@@ -94,7 +94,6 @@ const QuranAudioPlayer = () => {
   const [partialBatchMap, setPartialBatchMap] = useState<Record<number, PartialSurahDownloadMeta>>({});
   const [surahSearchQuery, setSurahSearchQuery] = useState('');
   const [isBatchDownloading, setIsBatchDownloading] = useState(false);
-  const batchAbortRef = useRef<AbortController | null>(null);
   const [batchDownloadInfo, setBatchDownloadInfo] = useState<{
     totalSurahs: number;
     completedSurahs: number;
@@ -228,137 +227,86 @@ const QuranAudioPlayer = () => {
   };
 
   useEffect(() => {
+    const batchTaskId = `quran-batch-surahs-${reciter}`;
+    const syncBatchTask = () => {
+      const t = DownloadManager.getTask(batchTaskId);
+      if (t && (t.status === 'downloading' || t.status === 'pending')) {
+        setIsBatchDownloading(true);
+      } else {
+        setIsBatchDownloading(false);
+        if (t && t.status === 'paused') {
+          setBatchDownloadInfo(prev => prev ? { ...prev, isPaused: true } : null);
+        }
+      }
+    };
+
+    const onBatchProgress = (ev: Event) => {
+      const d = (ev as CustomEvent).detail;
+      if (!d || normalizeReciterId(d.reciterId) !== normalizeReciterId(reciter)) return;
+      if (d.status === 'completed') {
+        setIsBatchDownloading(false);
+        setBatchDownloadInfo({
+          totalSurahs: d.totalSurahs || 0,
+          completedSurahs: d.completedSurahs || 0,
+          skippedSurahs: d.skippedSurahs || 0,
+          currentSurahNumber: d.currentSurahNumber || 1,
+          currentSurahName: d.currentSurahName || '',
+          percentage: 100,
+          loadedBytes: d.loadedBytes || 0,
+          totalBytes: d.totalBytes || 0
+        });
+        checkDownloadStatus();
+        refreshDownloadedBatchSurahs();
+        setTimeout(() => setBatchDownloadInfo(null), 3000);
+        return;
+      }
+
+      setBatchDownloadInfo({
+        totalSurahs: d.totalSurahs || 0,
+        completedSurahs: d.completedSurahs || 0,
+        skippedSurahs: d.skippedSurahs || 0,
+        currentSurahNumber: d.currentSurahNumber || 1,
+        currentSurahName: d.currentSurahName || '',
+        percentage: d.percentage || 0,
+        loadedBytes: d.loadedBytes || 0,
+        totalBytes: d.totalBytes || 0,
+        isPaused: Boolean(d.isPaused)
+      });
+      if (d.surahCompleted) {
+        setDownloadedBatchSurahs(prev => {
+          const next = new Set(prev);
+          next.add(d.surahCompleted);
+          return next;
+        });
+      }
+    };
+
+    syncBatchTask();
     if (showCustomSurahsPicker) {
       refreshDownloadedBatchSurahs();
     }
+
+    window.addEventListener('quran_batch_download_progress', onBatchProgress);
+    DownloadManager.on('update', syncBatchTask);
+    return () => {
+      window.removeEventListener('quran_batch_download_progress', onBatchProgress);
+      DownloadManager.off('update', syncBatchTask);
+    };
   }, [showCustomSurahsPicker, reciter]);
 
-  const handleStartBatchDownload = async () => {
+  const handleStartBatchDownload = () => {
     if (selectedBatchSurahs.length === 0 || isBatchDownloading) return;
-    const controller = new AbortController();
-    batchAbortRef.current = controller;
+    const reciterName = selectedReciterObj?.name || 'القارئ';
     setIsBatchDownloading(true);
-
-    const orderedSurahs = [...selectedBatchSurahs].sort((a, b) => a - b);
-    const totalSurahs = orderedSurahs.length;
-    let completedSurahs = 0;
-    let skippedSurahs = 0;
-    let interruptedByNetwork = false;
-
-    for (const surahNum of orderedSurahs) {
-      if (controller.signal.aborted) break;
-
-      if (!isSurahAvailableForReciter(reciter, surahNum)) {
-        completedSurahs++;
-        skippedSurahs++;
-        continue;
-      }
-
-      const sMeta = SURAHS_STATIC_LIST.find(s => s.number === surahNum);
-      const surahName = sMeta ? getCleanSurahName(sMeta.name) : `السورة ${surahNum}`;
-
-      try {
-        const existingStatus = await AudioCacheService.getFullSurahOfflineStatus(reciter, surahNum);
-        if (existingStatus.isDownloaded) {
-          completedSurahs++;
-          skippedSurahs++;
-          setBatchDownloadInfo({
-            totalSurahs,
-            completedSurahs,
-            skippedSurahs,
-            currentSurahNumber: surahNum,
-            currentSurahName: surahName,
-            percentage: 100,
-            loadedBytes: existingStatus.sizeBytes,
-            totalBytes: existingStatus.sizeBytes
-          });
-          continue;
-        }
-      } catch {
-        // Proceed to download check on storage lookup hiccup
-      }
-
-      const existingPartial = await AudioCacheService.getPartialDownloadStatus(reciter, surahNum);
-      const initialLoaded = existingPartial?.loadedBytes || 0;
-      const initialTotal = existingPartial?.totalBytes || 0;
-      const initialPct = initialTotal > 0 ? Math.min(99, Math.round((initialLoaded / initialTotal) * 100)) : 0;
-
-      setBatchDownloadInfo({
-        totalSurahs,
-        completedSurahs,
-        skippedSurahs,
-        currentSurahNumber: surahNum,
-        currentSurahName: surahName,
-        percentage: initialPct,
-        loadedBytes: initialLoaded,
-        totalBytes: initialTotal
-      });
-
-      let surahDone = false;
-      try {
-        surahDone = await AudioCacheService.downloadFullSurahFile(
-          surahNum,
-          reciter,
-          (prog) => {
-            setBatchDownloadInfo(prev => prev ? {
-              ...prev,
-              percentage: prog.percentage,
-              loadedBytes: prog.loadedBytes,
-              totalBytes: prog.totalBytes,
-              isPaused: prog.status === 'paused'
-            } : null);
-          },
-          controller.signal
-        );
-        if (surahDone && !controller.signal.aborted) {
-          setDownloadedBatchSurahs(prev => {
-            const next = new Set(prev);
-            next.add(surahNum);
-            return next;
-          });
-        } else if (!surahDone && !controller.signal.aborted && !navigator.onLine) {
-          interruptedByNetwork = true;
-          break;
-        }
-      } catch (err) {
-        if (controller.signal.aborted) break;
-        if (!navigator.onLine) {
-          interruptedByNetwork = true;
-          break;
-        }
-        console.warn(`Failed downloading full audio file for surah ${surahNum}:`, err);
-      }
-
-      if (controller.signal.aborted) break;
-
-      if (surahDone) {
-        completedSurahs++;
-        setBatchDownloadInfo(prev => prev ? {
-          ...prev,
-          completedSurahs,
-          percentage: 100
-        } : null);
-      }
-    }
-
-    const wasAborted = controller.signal.aborted;
-    batchAbortRef.current = null;
-    setIsBatchDownloading(false);
-    await checkDownloadStatus();
-    await refreshDownloadedBatchSurahs();
-
-    if (wasAborted || interruptedByNetwork) {
-      setBatchDownloadInfo(prev => prev ? { ...prev, isPaused: true } : null);
-    } else {
-      setTimeout(() => {
-        setBatchDownloadInfo(null);
-      }, 3000);
-    }
+    DownloadManager.enqueueBatchSurahs(
+      selectedBatchSurahs,
+      reciter,
+      `مصحف ${reciterName} (${selectedBatchSurahs.length} سورة)`
+    );
   };
 
   const handlePauseBatchDownload = () => {
-    batchAbortRef.current?.abort();
-    batchAbortRef.current = null;
+    DownloadManager.pauseTask(`quran-batch-surahs-${reciter}`, 'متوقف مؤقتاً — تم حفظ التقدم', true);
     setIsBatchDownloading(false);
     refreshDownloadedBatchSurahs();
   };
@@ -467,50 +415,12 @@ const QuranAudioPlayer = () => {
   const handleDownloadFullSurahOffline = () => {
     const sName = getCleanSurahName(surahData?.number === currentSurah ? surahData.name : currentSurahMeta.name);
     const rName = selectedReciterObj?.name || '';
-    const taskId = `quran-full-surah-${currentSurah}-${reciter}`;
-    const initialPct = partialStatus && partialStatus.totalBytes > 0
-      ? Math.min(99, Math.round((partialStatus.loadedBytes / partialStatus.totalBytes) * 100))
-      : 0;
-
-    DownloadManager.addTask({
-      id: taskId,
-      title: `ملف سورة ${sName} الكامل - ${rName}`,
-      type: 'quran-full-surah',
-      payload: { surahNumber: currentSurah, reciterId: reciter },
-      totalItems: 100,
-      initialProgress: initialPct,
-      loadedBytes: partialStatus?.loadedBytes || 0,
-      totalBytes: partialStatus?.totalBytes || 0,
-      execute: async (task, signal) => {
-        const ok = await AudioCacheService.downloadFullSurahFile(
-          currentSurah,
-          reciter,
-          (prog) => {
-            DownloadManager.updateProgress(task.id, prog.percentage, 100, prog.percentage, prog.loadedBytes, prog.totalBytes);
-            setFullSurahDownloadProgress(prog);
-            if (prog.status === 'paused' && !signal.aborted) {
-              DownloadManager.pauseTask(task.id, prog.error || 'انقطع الاتصال — محفوظ للمواصلة', false);
-              AudioCacheService.getPartialDownloadStatus(reciter, currentSurah).then(setPartialStatus);
-            } else if (prog.status === 'completed') {
-              checkDownloadStatus();
-              setTimeout(() => setFullSurahDownloadProgress(null), 3500);
-            } else if (prog.status === 'error') {
-              AudioCacheService.getPartialDownloadStatus(reciter, currentSurah).then(setPartialStatus);
-            }
-          },
-          signal
-        );
-        if (!ok && !signal.aborted) {
-          const latestPartial = await AudioCacheService.getPartialDownloadStatus(reciter, currentSurah);
-          if (latestPartial && latestPartial.loadedBytes > 0) {
-            setPartialStatus(latestPartial);
-            DownloadManager.pauseTask(task.id, 'توقف مؤقت — اضغط للمواصلة من حيث توقف', false);
-            return;
-          }
-          throw new Error('تعذر إكمال التحميل');
-        }
-      }
-    });
+    DownloadManager.enqueueFullSurah(
+      currentSurah,
+      reciter,
+      `سورة ${sName} - ${rName}`,
+      partialStatus
+    );
   };
 
   const handlePauseFullSurahDownload = () => {

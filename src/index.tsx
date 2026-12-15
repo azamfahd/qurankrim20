@@ -95,15 +95,10 @@ if ('serviceWorker' in navigator) {
           const activeWorker = reg.active || navigator.serviceWorker.controller;
           if (activeWorker) {
             activeWorker.postMessage({ type: 'CHECK_PWA_UPDATE' });
-
-            const installedVersion = localStorage.getItem('anis_apk_installed_version');
-            if (installedVersion) {
-              activeWorker.postMessage({
-                type: 'CHECK_APK_UPDATE',
-                installedVersion: installedVersion
-              });
-            }
           }
+          try {
+            localStorage.removeItem('anis_apk_installed_version');
+          } catch {}
 
           reg.addEventListener('updatefound', () => {
             const installingWorker = reg.installing;

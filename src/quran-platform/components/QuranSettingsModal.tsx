@@ -79,7 +79,7 @@ export const QuranSettingsModal: React.FC = () => {
   });
   const [tafsirsDownloadProgress, setTafsirsDownloadProgress] = useState<TafsirCacheProgress | null>(null);
   const [tafsirsMessage, setTafsirsMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
-  const [showTafsirDetails, setShowTafsirDetails] = useState<boolean>(true);
+  const [showTafsirDetails, setShowTafsirDetails] = useState<boolean>(false);
   const [backupMessage, setBackupMessage] = useState<{ text: string; type: 'success' | 'error' | 'info' } | null>(null);
 
   const refreshOfflineStatuses = async () => {
@@ -165,16 +165,17 @@ export const QuranSettingsModal: React.FC = () => {
       refreshOfflineStatuses();
 
       const activeMushafTask = DownloadManager.getTask('quran-mushaf-text');
-      if (activeMushafTask && activeMushafTask.status === 'downloading') {
+      if (activeMushafTask && (activeMushafTask.status === 'downloading' || activeMushafTask.status === 'paused')) {
         setMushafDownloadProgress({
           completed: activeMushafTask.completedItems,
           total: activeMushafTask.totalItems || 720,
           percentage: activeMushafTask.progress,
-          status: 'downloading'
+          status: activeMushafTask.status === 'paused' ? 'paused' : 'downloading',
+          error: activeMushafTask.errorMsg
         });
       }
       const activeTafsirTask = DownloadManager.getTask('quran-tafsirs-all');
-      if (activeTafsirTask && activeTafsirTask.status === 'downloading') {
+      if (activeTafsirTask && (activeTafsirTask.status === 'downloading' || activeTafsirTask.status === 'paused')) {
         setTafsirsDownloadProgress((prev) =>
           prev || {
             completed: activeTafsirTask.completedItems,
@@ -182,9 +183,13 @@ export const QuranSettingsModal: React.FC = () => {
             percentage: activeTafsirTask.progress,
             completedScholars: 0,
             totalScholars: 11,
-            currentScholarName: 'جاري تحميل التفاسير...',
-            status: 'downloading',
-            scholars: []
+            currentScholarName:
+              activeTafsirTask.status === 'paused'
+                ? 'بانتظار عودة الإنترنت للمواصلة...'
+                : 'جاري التحميل بهدوء في الخلفية...',
+            status: activeTafsirTask.status === 'paused' ? 'paused' : 'downloading',
+            scholars: [],
+            error: activeTafsirTask.errorMsg
           }
         );
       }
@@ -196,12 +201,62 @@ export const QuranSettingsModal: React.FC = () => {
 
     const onMushafProg = (e: Event) => {
       const detail = (e as CustomEvent<TextCacheProgress>).detail;
-      if (detail) setMushafDownloadProgress(detail);
+      if (!detail) return;
+      setMushafDownloadProgress(detail);
+      if (detail.status === 'completed') {
+        setMushafMessage({
+          text: 'تم تحميل وحفظ المصحف الشريف كاملاً (114 سورة و604 صفحة) بنجاح للعمل أوفلاين!',
+          type: 'success'
+        });
+        refreshOfflineStatuses();
+        setTimeout(() => {
+          setMushafDownloadProgress(null);
+          setMushafMessage(null);
+        }, 4500);
+      } else if (detail.status === 'paused') {
+        setMushafMessage({
+          text: detail.error || 'توقف مؤقت بسبب انقطاع الإنترنت — سيكتمل تلقائياً فور عودة الشبكة.',
+          type: 'info'
+        });
+        setMushafDownloadProgress(null);
+      } else if (detail.status === 'error') {
+        setMushafMessage({
+          text: detail.error || 'حدث خطأ أثناء تحميل المصحف الشريف.',
+          type: 'error'
+        });
+        refreshOfflineStatuses();
+        setTimeout(() => setMushafDownloadProgress(null), 4000);
+      }
     };
+
     const onTafsirProg = (e: Event) => {
       const detail = (e as CustomEvent<TafsirCacheProgress>).detail;
-      if (detail) setTafsirsDownloadProgress(detail);
+      if (!detail) return;
+      setTafsirsDownloadProgress(detail);
+      if (detail.status === 'completed') {
+        setTafsirsMessage({
+          text: 'تم بحمد الله تحميل جميع التفاسير والتراجم الـ 11 للقرآن الكريم كاملاً بنجاح!',
+          type: 'success'
+        });
+        refreshOfflineStatuses();
+        setTimeout(() => setTafsirsDownloadProgress(null), 4500);
+      } else if (detail.status === 'paused') {
+        setTafsirsMessage({
+          text: detail.error || 'توقف مؤقت — محفوظ التقدم وسيواصل تلقائياً من السور المتبقية عند عودة الإنترنت.',
+          type: 'info'
+        });
+        refreshOfflineStatuses();
+        setTafsirsDownloadProgress(null);
+      } else if (detail.status === 'error') {
+        setTafsirsMessage({
+          text: detail.error || 'توقف التحميل مؤقتاً — يمكنك استكمال التفاسير الناقصة في أي وقت.',
+          type: 'error'
+        });
+        refreshOfflineStatuses();
+        setTimeout(() => setTafsirsDownloadProgress(null), 4500);
+      }
     };
+
     const onCacheUpdated = () => {
       refreshOfflineStatuses();
     };
@@ -313,48 +368,16 @@ export const QuranSettingsModal: React.FC = () => {
       return;
     }
 
-    setMushafMessage(null);
-
-    DownloadManager.addTask({
-      id: 'quran-mushaf-text',
-      title: 'تحميل المصحف الشريف كاملاً (114 سورة • 604 صفحة)',
-      type: 'quran-text',
-      payload: {},
-      totalItems: 720,
-      execute: async (task, signal) => {
-        await QuranDataService.downloadMushafTextOffline((prog) => {
-          DownloadManager.updateProgress(task.id, prog.completed, prog.total, prog.percentage);
-          window.dispatchEvent(new CustomEvent('quran_mushaf_download_progress', { detail: prog }));
-          setMushafDownloadProgress(prog);
-
-          if (prog.status === 'completed') {
-            setMushafMessage({
-              text: 'تم تحميل وحفظ المصحف الشريف كاملاً (114 سورة و604 صفحة) بنجاح للعمل أوفلاين!',
-              type: 'success'
-            });
-            refreshOfflineStatuses();
-            window.dispatchEvent(new Event('quran_offline_cache_updated'));
-            setTimeout(() => {
-              setMushafDownloadProgress(null);
-              setMushafMessage(null);
-            }, 5000);
-          } else if (prog.status === 'error') {
-            setMushafMessage({
-              text: prog.error || 'حدث خطأ أثناء تحميل المصحف الشريف.',
-              type: 'error'
-            });
-            refreshOfflineStatuses();
-            setTimeout(() => {
-              setMushafDownloadProgress(null);
-            }, 4000);
-          }
-        }, signal);
-      }
+    setMushafMessage({
+      text: 'بدأ التحميل بهدوء في الخلفية — يمكنك متابعة استخدام التطبيق أو الخروج منه بحرية.',
+      type: 'info'
     });
+    DownloadManager.enqueueMushafText();
   };
 
   const handleDeleteMushafCache = async () => {
     if (window.confirm('هل أنت متأكد من مسح نسخة المصحف الشريف المحفوظة في الكاش المؤقت؟ (لن يتأثر قسم التفاسير المحملة)')) {
+      DownloadManager.cancelTask('quran-mushaf-text');
       await QuranDataService.deleteMushafTextCache();
       await refreshOfflineStatuses();
       window.dispatchEvent(new Event('quran_offline_cache_updated'));
@@ -373,49 +396,16 @@ export const QuranSettingsModal: React.FC = () => {
       return;
     }
 
-    setTafsirsMessage(null);
-    setShowTafsirDetails(true);
-
-    DownloadManager.addTask({
-      id: 'quran-tafsirs-all',
-      title: 'تحميل جميع التفاسير للقرآن كاملاً (11 مفسر • 114 سورة)',
-      type: 'quran-tafsir',
-      payload: {},
-      totalItems: tafsirsCacheStatus.totalSurahs || 1254,
-      execute: async (task, signal) => {
-        await QuranDataService.downloadAllTafsirsOffline((prog) => {
-          DownloadManager.updateProgress(task.id, prog.completed, prog.total, prog.percentage);
-          window.dispatchEvent(new CustomEvent('quran_tafsir_download_progress', { detail: prog }));
-          setTafsirsDownloadProgress(prog);
-
-          if (prog.status === 'completed') {
-            setTafsirsMessage({
-              text: 'تم بحمد الله تحميل جميع التفاسير والتراجم الـ 11 للقرآن الكريم كاملاً (114 سورة و6,236 آية) بنجاح!',
-              type: 'success'
-            });
-            refreshOfflineStatuses();
-            window.dispatchEvent(new Event('quran_offline_cache_updated'));
-            setTimeout(() => {
-              setTafsirsDownloadProgress(null);
-            }, 4500);
-          } else if (prog.status === 'error') {
-            setTafsirsMessage({
-              text: prog.error || 'تعذر إكمال بعض التفاسير. يمكنك الضغط على "استكمال التفاسير الناقصة" للمتابعة.',
-              type: 'error'
-            });
-            refreshOfflineStatuses();
-            window.dispatchEvent(new Event('quran_offline_cache_updated'));
-            setTimeout(() => {
-              setTafsirsDownloadProgress(null);
-            }, 4500);
-          }
-        }, signal);
-      }
+    setTafsirsMessage({
+      text: 'بدأ تحميل التفاسير بهدوء في الخلفية — يستمر حتى عند الخروج أو انقطاع الإنترنت.',
+      type: 'info'
     });
+    DownloadManager.enqueueAllTafsirs(tafsirsCacheStatus.totalSurahs || 1254);
   };
 
   const handleDeleteTafsirsCache = async () => {
     if (window.confirm('هل أنت متأكد من حذف جميع التفاسير والتراجم المحفوظة أوفلاين لتوفير المساحة؟ (لن يتأثر نص المصحف الشريف)')) {
+      DownloadManager.cancelTask('quran-tafsirs-all');
       await QuranDataService.deleteTafsirsCache();
       await refreshOfflineStatuses();
       window.dispatchEvent(new Event('quran_offline_cache_updated'));

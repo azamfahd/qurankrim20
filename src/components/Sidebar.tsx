@@ -1,4 +1,5 @@
 import React from 'react';
+import { Capacitor } from '@capacitor/core';
 import { Settings, History, PlusCircle, X, User, Heart, Bookmark as BookmarkIcon, SunMoon, BookOpenText, Share2, Compass, Calculator, Calendar, Leaf, Sparkles, MessageSquare, BookOpen, Scroll, MapPin, Smartphone, Bell, Crown } from 'lucide-react';
 import { UserSettings } from '../types';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -133,6 +134,7 @@ export const Sidebar = React.memo<SidebarProps>(({
   React.useEffect(() => {
     const checkStandalone = () => {
       return (
+        Capacitor.isNativePlatform() ||
         window.matchMedia('(display-mode: standalone)').matches ||
         window.matchMedia('(display-mode: fullscreen)').matches ||
         window.matchMedia('(display-mode: minimal-ui)').matches ||

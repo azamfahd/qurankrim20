@@ -36,6 +36,8 @@ export interface AppSyncVersionData {
   apkSize?: string;
   otaUrl?: string;
   otaSizeFormatted?: string;
+  apkSha256?: string;
+  otaSha256?: string;
   downloadUrl?: string;
   updateUrl?: string;
   mirrorUrl?: string;
@@ -171,6 +173,8 @@ export class AppSyncService {
         apkSize: info.apkSize,
         otaUrl: info.otaUrl || undefined,
         otaSizeFormatted: info.otaSizeFormatted,
+        apkSha256: info.apkSha256,
+        otaSha256: info.otaSha256,
         downloadUrl: info.downloadUrl || GITHUB_RELEASE_APK_URL,
         updateUrl: info.updateUrl || GITHUB_RELEASE_APK_URL,
         mirrorUrl: `${MIRROR_DOMAIN_URL}/app-release.apk`,
@@ -242,6 +246,8 @@ export class AppSyncService {
         apkSize: d.apkSize,
         otaUrl: d.otaUrl || undefined,
         otaSizeFormatted: d.otaSizeFormatted,
+        apkSha256: d.apkSha256,
+        otaSha256: d.otaSha256,
         downloadUrl: d.downloadUrl || GITHUB_RELEASE_APK_URL,
         updateUrl: d.updateUrl || GITHUB_RELEASE_APK_URL,
         mirrorUrl: `${MIRROR_DOMAIN_URL}/app-release.apk`,

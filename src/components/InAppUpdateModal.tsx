@@ -151,13 +151,13 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
 
   const handleStartInAppApkDownload = () => {
     if (supportsInAppApk) {
-      const started = AppUpdateService.startInAppApkDownload(apkDownloadHref, true);
+      const started = AppUpdateService.startInAppApkDownload(apkDownloadHref, true, updateInfo.apkSha256);
       if (started) {
         onShowToast?.('بدأ التحميل الداخلي في الخلفية — يمكنك متابعة استخدام التطبيق بشكل طبيعي.', 'info');
         return;
       }
     }
-    AppUpdateService.downloadApk(apkDownloadHref);
+    AppUpdateService.downloadApk(apkDownloadHref, updateInfo.apkSha256);
     onShowToast?.('جاري تنزيل ملف التحديث APK. بعد اكتمال التنزيل أكّد التثبيت في Android.', 'info');
   };
 

@@ -1,17 +1,37 @@
 import React, { useState, useEffect } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
   X, Download, CheckCircle2,
-  WifiOff, BellRing, ShieldCheck
+  WifiOff, BellRing, ShieldCheck, ExternalLink, Info
 } from 'lucide-react';
-import { triggerApkDownload } from '../utils/apkConfig';
+import { triggerApkDownload, isAndroidBrowser, openInstalledAndroidApp } from '../utils/apkConfig';
 import { motion, AnimatePresence } from 'framer-motion';
 
 export const InstallPrompt: React.FC = () => {
   const [showPrompt, setShowPrompt] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [showGuide, setShowGuide] = useState(false);
+  const [appNotInstalledNotice, setAppNotInstalledNotice] = useState(false);
+  const isAndroidWeb = isAndroidBrowser();
 
   useEffect(() => {
+    // Explicitly hide APK install prompt inside the native Android/iOS app itself
+    if (Capacitor.isNativePlatform()) {
+      return;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const cameFromFallback = params.get('app_not_installed') === '1';
+    if (cameFromFallback) {
+      params.delete('app_not_installed');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+      setAppNotInstalledNotice(true);
+      setShowPrompt(true);
+      return;
+    }
+
     // Older releases marked an APK download as installed before Android completed installation.
     const isStandalone =
       window.matchMedia('(display-mode: standalone)').matches ||
@@ -27,7 +47,7 @@ export const InstallPrompt: React.FC = () => {
       }
     }
 
-    // Hide the prompt only when the app is running standalone or the user explicitly dismissed it.
+    // Hide the prompt only when running standalone/installed PWA or explicitly dismissed on web.
     const isInstalled =
       isStandalone ||
       isFromInstalledApp ||
@@ -44,7 +64,15 @@ export const InstallPrompt: React.FC = () => {
     return () => clearTimeout(timer);
   }, []);
 
+  const handleOpenApp = () => {
+    setAppNotInstalledNotice(false);
+    openInstalledAndroidApp(() => {
+      setAppNotInstalledNotice(true);
+    });
+  };
+
   const handleDownloadApk = () => {
+    setAppNotInstalledNotice(false);
     setIsDownloading(true);
     triggerApkDownload();
 
@@ -59,7 +87,7 @@ export const InstallPrompt: React.FC = () => {
     setShowPrompt(false);
   };
 
-  if (!showPrompt) return null;
+  if (Capacitor.isNativePlatform() || !showPrompt) return null;
 
   return (
     <AnimatePresence>
@@ -68,7 +96,7 @@ export const InstallPrompt: React.FC = () => {
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 30, scale: 0.95 }}
         transition={{ type: 'spring', damping: 24, stiffness: 320 }}
-        className="fixed left-3 right-3 sm:left-auto sm:right-6 sm:w-[440px] bg-gradient-to-b from-[#022c22] via-[#04362b] to-[#021f19] text-white backdrop-blur-2xl rounded-3xl shadow-[0_20px_50px_rgba(0,0,0,0.6),0_0_30px_rgba(212,175,55,0.2)] border-2 border-amber-400/50 p-4 sm:p-5 z-[100] flex flex-col gap-3"
+        className="fixed left-3 right-3 sm:left-auto sm:right-6 sm:w-[460px] bg-gradient-to-b from-[#022c22] via-[#04362b] to-[#021f19] text-white backdrop-blur-2xl rounded-3xl shadow-[0_20px_50px_rgba(0,0,0,0.6),0_0_30px_rgba(212,175,55,0.2)] border-2 border-amber-400/50 p-4 sm:p-5 z-[100] flex flex-col gap-3"
         style={{ bottom: 'calc(1rem + var(--safe-area-bottom, 0px))' }}
         dir="rtl"
       >
@@ -81,14 +109,14 @@ export const InstallPrompt: React.FC = () => {
             <div>
               <div className="flex items-center gap-1.5 flex-wrap">
                 <h4 className="font-black text-sm sm:text-base text-white">
-                  تثبيت تطبيق أنيس القلوب (APK)
+                  تطبيق أنيس القلوب (APK)
                 </h4>
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 font-black shadow-xs">
                   النسخة الرسمية
                 </span>
               </div>
               <p className="text-xs text-emerald-200/90 leading-relaxed mt-0.5">
-                تطبيق أندرويد متكامل وسريع، يعمل بدون إنترنت مع دقة تنبيهات الأذكار والأذان.
+                إذا كان التطبيق مثبّتًا افتحه مباشرة، أو نزّل ملف APK الرسمي وثبّته على جهازك.
               </p>
             </div>
           </div>
@@ -118,6 +146,17 @@ export const InstallPrompt: React.FC = () => {
           </div>
         </div>
 
+        {appNotInstalledNotice && (
+          <motion.div
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="bg-emerald-500/15 border border-emerald-400/40 rounded-2xl p-2.5 text-[11px] text-emerald-100 flex items-start gap-2 leading-relaxed"
+          >
+            <Info size={15} className="text-amber-300 shrink-0 mt-0.5" />
+            <span>لم يفتح التطبيق لأن النسخة غير مثبّتة على جهازك بعد. اضغط «تنزيل التطبيق» ثم أكّد التثبيت من شاشة Android.</span>
+          </motion.div>
+        )}
+
         {/* Post-Download Helper Guide if downloaded */}
         {showGuide && (
           <motion.div 
@@ -127,24 +166,36 @@ export const InstallPrompt: React.FC = () => {
           >
             <div className="flex items-center gap-1.5 font-black text-amber-300">
               <CheckCircle2 size={15} />
-              <span>تم فتح رابط التنزيل. بعد اكتمال التحميل:</span>
+              <span>تم بدء تنزيل ملف APK. لإكمال التثبيت:</span>
             </div>
             <ol className="text-[11px] text-emerald-100/90 list-decimal list-inside space-y-0.5 pr-1">
-              <li>افتح قائمة الإشعارات أو التنزيلات في هاتفك.</li>
-              <li>اضغط على ملف APK الذي نزّلته واختر «تثبيت».</li>
-              <li>إذا طلب Android الإذن، اسمح للمتصفح بتثبيت التطبيقات من هذا المصدر.</li>
-              <li>بعد اكتمال التثبيت، افتح التطبيق.</li>
+              <li>افتح قائمة الإشعارات أو التنزيلات في هاتفك بعد اكتمال التحميل.</li>
+              <li>اضغط على ملف APK واختر «تثبيت» لتأكيد التثبيت في Android.</li>
+              <li>إذا طلب Android الإذن، فعّل السماح للمتصفح بتثبيت التطبيقات من هذا المصدر.</li>
             </ol>
           </motion.div>
         )}
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2 pt-1">
+        <div className="flex items-center gap-2 pt-1 flex-wrap sm:flex-nowrap">
+          {isAndroidWeb && (
+            <button
+              type="button"
+              onClick={handleOpenApp}
+              data-testid="open-installed-app-button"
+              className="flex-1 min-w-[125px] text-xs sm:text-sm font-black text-white py-3 px-3.5 rounded-2xl transition-all shadow-lg active:scale-98 flex items-center justify-center gap-1.5 text-center cursor-pointer bg-emerald-600/90 hover:bg-emerald-500 border border-emerald-300/50"
+            >
+              <ExternalLink size={15} className="shrink-0" />
+              <span>فتح التطبيق</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleDownloadApk}
             disabled={isDownloading}
-            className="flex-1 text-xs sm:text-sm font-black text-slate-950 py-3 px-4 rounded-2xl transition-all shadow-xl active:scale-98 flex items-center justify-center gap-2 text-center cursor-pointer border border-amber-300/80 hover:brightness-105"
+            data-testid="download-apk-button"
+            className="flex-1 min-w-[140px] text-xs sm:text-sm font-black text-slate-950 py-3 px-3.5 rounded-2xl transition-all shadow-xl active:scale-98 flex items-center justify-center gap-1.5 text-center cursor-pointer border border-amber-300/80 hover:brightness-105"
             style={{
               background: 'linear-gradient(135deg, #fef08a 0%, #eab308 50%, #ca8a04 100%)'
             }}
@@ -152,15 +203,15 @@ export const InstallPrompt: React.FC = () => {
             {isDownloading ? (
               <div className="w-4 h-4 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
             ) : (
-              <Download size={16} className="stroke-[2.5]" />
+              <Download size={16} className="stroke-[2.5] shrink-0" />
             )}
-            <span>{isDownloading ? 'جاري بدء التحميل...' : showGuide ? 'إعادة تحميل APK مجدداً' : 'تحميل وتثبيت APK الآن'}</span>
+            <span>{isDownloading ? 'جاري التنزيل...' : showGuide ? 'إعادة تنزيل APK' : 'تنزيل التطبيق'}</span>
           </button>
 
           <button
             type="button"
             onClick={handleDismiss}
-            className="px-3.5 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-emerald-200 text-xs font-bold transition-all cursor-pointer"
+            className="px-3.5 py-3 rounded-2xl bg-white/10 hover:bg-white/15 text-emerald-200 text-xs font-bold transition-all cursor-pointer shrink-0"
           >
             {showGuide ? 'تم' : 'لاحقاً'}
           </button>

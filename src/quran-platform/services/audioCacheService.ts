@@ -470,6 +470,42 @@ export class AudioCacheService {
       status: 'downloading'
     });
 
+    const readWithStallTimeout = async (
+      reader: ReadableStreamDefaultReader<Uint8Array>,
+      timeoutMs: number
+    ): Promise<ReadableStreamReadResult<Uint8Array>> => {
+      return await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const stallErr = new Error('انتهت مهلة استجابة الخادم أثناء التحميل');
+          stallErr.name = 'NetworkStallError';
+          reject(stallErr);
+        }, timeoutMs);
+        reader.read().then(
+          (res) => {
+            clearTimeout(timer);
+            resolve(res);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        );
+      });
+    };
+
+    const isOnlineNow = (): boolean => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
+      try {
+        const nativeBridge = (window as any)?.AnisBackgroundDownload;
+        if (nativeBridge && typeof nativeBridge.isNetworkAvailable === 'function') {
+          return Boolean(nativeBridge.isNetworkAvailable());
+        }
+      } catch {
+        // Ignore bridge check failures
+      }
+      return true;
+    };
+
     const streamResumableUrl = async (url: string): Promise<Blob> => {
       let currentPartial = await this.getPartialDownloadStatus(normReciter, surahNumber);
       const canAttemptRange = Boolean(
@@ -482,11 +518,28 @@ export class AudioCacheService {
         fetchHeaders['Range'] = `bytes=${resumeOffset}-`;
       }
 
-      let res = await fetch(url, {
-        signal,
-        cache: 'no-store',
-        headers: Object.keys(fetchHeaders).length > 0 ? fetchHeaders : undefined
-      });
+      const connectAbort = new AbortController();
+      const connectTimer = setTimeout(() => connectAbort.abort(), 22000);
+      const onOuterAbort = () => connectAbort.abort();
+      if (signal) signal.addEventListener('abort', onOuterAbort, { once: true });
+
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          signal: connectAbort.signal,
+          cache: 'no-store',
+          headers: Object.keys(fetchHeaders).length > 0 ? fetchHeaders : undefined
+        });
+      } finally {
+        clearTimeout(connectTimer);
+        if (signal) signal.removeEventListener('abort', onOuterAbort);
+      }
+
+      if (signal?.aborted) {
+        const abortErr = new Error('Aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
 
       // Handle 416 Range Not Satisfiable (restart clean if file size changed on server)
       if (res.status === 416 && resumeOffset > 0) {
@@ -624,7 +677,7 @@ export class AudioCacheService {
             throw abortErr;
           }
 
-          const { done, value } = await reader.read();
+          const { done, value } = await readWithStallTimeout(reader, 22000);
           if (done) break;
 
           if (value && value.byteLength > 0) {
@@ -653,6 +706,9 @@ export class AudioCacheService {
           abortErr.name = 'AbortError';
           throw abortErr;
         }
+        if (readErr?.name === 'NetworkStallError') {
+          await reader.cancel().catch(() => {});
+        }
         // Preserve already-downloaded bytes on unexpected network drop mid-stream!
         if (meta.loadedBytes + pendingSize > 0) {
           await flushNow('paused', readErr?.message || 'انقطع الاتصال — محفوظ للمواصلة').catch(() => {});
@@ -674,66 +730,108 @@ export class AudioCacheService {
 
     let lastErr: any = null;
     for (const url of candidateUrls) {
-      if (signal?.aborted) {
-        const abortErr = new Error('Aborted');
-        abortErr.name = 'AbortError';
-        throw abortErr;
-      }
-      try {
-        const blob = await streamResumableUrl(url);
-        const record: FullSurahIDBRecord = {
-          id,
-          surahNumber,
-          reciterId: normReciter,
-          blob,
-          sizeBytes: blob.size,
-          sourceUrl: url,
-          downloadedAt: Date.now()
-        };
-
-        await ResilientIndexedDB.executeWrite(
-          FULL_SURAH_DB_CONFIG,
-          FULL_SURAH_DB_STORE,
-          async (_tx, stores) => {
-            stores[FULL_SURAH_DB_STORE].put(record);
-          }
-        );
-
-        await this.clearPartialRecordsById(id);
-        this.revokeActiveFullSurahObjectUrlIfDifferent(id);
-        this.notifyFullSurahCacheChanged(surahNumber, normReciter);
-
-        if (blob.size <= MAX_TIMING_ANALYSIS_BYTES) {
-          AudioTimingService.precacheSurahTimings(normReciter, surahNumber, blob).catch(() => {});
+      for (let retry = 0; retry < 3; retry++) {
+        if (signal?.aborted) {
+          const abortErr = new Error('Aborted');
+          abortErr.name = 'AbortError';
+          throw abortErr;
         }
-
-        onProgress({
-          loadedBytes: blob.size,
-          totalBytes: blob.size,
-          percentage: 100,
-          status: 'completed'
-        });
-        return true;
-      } catch (err: any) {
-        if (err?.name === 'AbortError' || err?.message === 'Aborted' || signal?.aborted) {
-          throw err;
-        }
-        lastErr = err;
-        console.warn(`Full-surah resumable download attempt failed for ${url}:`, err);
-
-        // If we already saved partial progress on this URL, stop instead of wiping progress on mirror URL
-        const savedPartial = await this.getPartialDownloadStatus(normReciter, surahNumber);
-        if (savedPartial && savedPartial.loadedBytes > FLUSH_THRESHOLD_BYTES) {
+        if (!isOnlineNow()) {
+          const savedPartial = await this.getPartialDownloadStatus(normReciter, surahNumber);
+          const loaded = savedPartial?.loadedBytes || 0;
+          const total = savedPartial?.totalBytes || 0;
           onProgress({
-            loadedBytes: savedPartial.loadedBytes,
-            totalBytes: savedPartial.totalBytes,
-            percentage: savedPartial.totalBytes > 0
-              ? Math.min(99, Math.round((savedPartial.loadedBytes / savedPartial.totalBytes) * 100))
-              : 0,
+            loadedBytes: loaded,
+            totalBytes: total,
+            percentage: total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 0,
             status: 'paused',
-            error: 'انقطع الاتصال أثناء التحميل — تم حفظ التقدم للمواصلة لاحقاً'
+            error: 'انقطع الإنترنت — محفوظ للمواصلة تلقائياً'
           });
           return false;
+        }
+        try {
+          const blob = await streamResumableUrl(url);
+          const record: FullSurahIDBRecord = {
+            id,
+            surahNumber,
+            reciterId: normReciter,
+            blob,
+            sizeBytes: blob.size,
+            sourceUrl: url,
+            downloadedAt: Date.now()
+          };
+
+          await ResilientIndexedDB.executeWrite(
+            FULL_SURAH_DB_CONFIG,
+            FULL_SURAH_DB_STORE,
+            async (_tx, stores) => {
+              stores[FULL_SURAH_DB_STORE].put(record);
+            }
+          );
+
+          await this.clearPartialRecordsById(id);
+          this.revokeActiveFullSurahObjectUrlIfDifferent(id);
+          this.notifyFullSurahCacheChanged(surahNumber, normReciter);
+
+          if (blob.size <= MAX_TIMING_ANALYSIS_BYTES) {
+            AudioTimingService.precacheSurahTimings(normReciter, surahNumber, blob).catch(() => {});
+          }
+
+          onProgress({
+            loadedBytes: blob.size,
+            totalBytes: blob.size,
+            percentage: 100,
+            status: 'completed'
+          });
+          return true;
+        } catch (err: any) {
+          if (err?.name === 'AbortError' || err?.message === 'Aborted' || signal?.aborted) {
+            throw err;
+          }
+          lastErr = err;
+          console.warn(`Full-surah resumable download attempt (${retry + 1}/3) failed for ${url}:`, err);
+
+          if (!isOnlineNow()) {
+            const savedPartial = await this.getPartialDownloadStatus(normReciter, surahNumber);
+            const loaded = savedPartial?.loadedBytes || 0;
+            const total = savedPartial?.totalBytes || 0;
+            onProgress({
+              loadedBytes: loaded,
+              totalBytes: total,
+              percentage: total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 0,
+              status: 'paused',
+              error: 'انقطع الإنترنت — محفوظ للمواصلة تلقائياً'
+            });
+            return false;
+          }
+
+          // Quick retry with backoff preserving Range byte-offset before falling back
+          if (retry < 2) {
+            await new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, 650 * (retry + 1));
+              const onAbort = () => {
+                clearTimeout(t);
+                resolve();
+              };
+              signal?.addEventListener('abort', onAbort, { once: true });
+            });
+            continue;
+          }
+
+          // If we already saved partial progress on this URL, pause cleanly instead of wiping progress on mirror URL
+          const savedPartial = await this.getPartialDownloadStatus(normReciter, surahNumber);
+          if (savedPartial && savedPartial.loadedBytes > FLUSH_THRESHOLD_BYTES) {
+            onProgress({
+              loadedBytes: savedPartial.loadedBytes,
+              totalBytes: savedPartial.totalBytes,
+              percentage: savedPartial.totalBytes > 0
+                ? Math.min(99, Math.round((savedPartial.loadedBytes / savedPartial.totalBytes) * 100))
+                : 0,
+              status: 'paused',
+              error: 'توقف مؤقت بسبب ضعف الشبكة — محفوظ للمواصلة تلقائياً'
+            });
+            return false;
+          }
         }
       }
     }

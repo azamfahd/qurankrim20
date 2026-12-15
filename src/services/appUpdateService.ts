@@ -41,6 +41,8 @@ export interface AppVersionInfo {
   downloadUrl?: string;
   otaUrl?: string;
   otaSizeFormatted?: string;
+  apkSha256?: string;
+  otaSha256?: string;
   apkSize?: string;
   sizeFormatted?: string;
   timestamp?: number;
@@ -80,6 +82,7 @@ export interface ApkDownloadState {
 interface NativeApkUpdaterBridge {
   isAvailable?: () => boolean;
   startDownload: (url: string, autoInstall: boolean) => void;
+  startDownloadVerified?: (url: string, autoInstall: boolean, expectedSha256: string) => void;
   cancelDownload: () => void;
   installApk: () => void;
   canRequestPackageInstalls: () => boolean;
@@ -218,6 +221,8 @@ export class AppUpdateService {
               downloadUrl,
               otaUrl,
               otaSizeFormatted: data.otaSizeFormatted || undefined,
+              apkSha256: typeof data.apkSha256 === 'string' ? data.apkSha256.trim().toLowerCase() : undefined,
+              otaSha256: typeof data.otaSha256 === 'string' ? data.otaSha256.trim().toLowerCase() : undefined,
               apkSize: data.apkSize || data.sizeFormatted || 'APK رسمي',
               sizeFormatted: data.sizeFormatted || data.apkSize || 'APK رسمي • تحميل وتثبيت مباشر',
               timestamp: data.timestamp || Date.now()
@@ -371,7 +376,7 @@ export class AppUpdateService {
       const resolvedInfo = targetDetails || (await this.fetchLatestVersionInfo()).info;
       const otaUrl = resolvedInfo?.otaUrl || GITHUB_RELEASE_OTA_URL;
       const targetVersion = resolvedInfo?.version || this.getCurrentVersion();
-      const result = await downloadAndStageOtaUpdate(otaUrl, targetVersion, onProgress);
+      const result = await downloadAndStageOtaUpdate(otaUrl, targetVersion, onProgress, resolvedInfo?.otaSha256);
       if (result.success) {
         window.dispatchEvent(new CustomEvent('app-update-completed', { detail: { version: targetVersion, nativeOta: true } }));
         return true;
@@ -522,11 +527,16 @@ export class AppUpdateService {
     return () => window.removeEventListener('anis_apk_download_progress', handler);
   }
 
-  public static startInAppApkDownload(customUrl?: string, autoInstall = true): boolean {
+  public static startInAppApkDownload(customUrl?: string, autoInstall = true, expectedSha256?: string): boolean {
     const bridge = this.getNativeApkBridge();
     const targetUrl = this.sanitizeDownloadUrl(customUrl || GITHUB_RELEASE_APK_URL);
     if (!bridge) return false;
-    bridge.startDownload(targetUrl, autoInstall);
+    const cleanHash = typeof expectedSha256 === 'string' ? expectedSha256.trim().toLowerCase() : '';
+    if (typeof bridge.startDownloadVerified === 'function' && /^[0-9a-f]{64}$/.test(cleanHash)) {
+      bridge.startDownloadVerified(targetUrl, autoInstall, cleanHash);
+    } else {
+      bridge.startDownload(targetUrl, autoInstall);
+    }
     return true;
   }
 
@@ -549,9 +559,9 @@ export class AppUpdateService {
    * Direct APK Download: starts native in-app background downloader + installer when supported,
    * otherwise falls back to opening external download URL on older APKs or web browsers.
    */
-  public static downloadApk(customUrl?: string): void {
+  public static downloadApk(customUrl?: string, expectedSha256?: string): void {
     const targetUrl = this.sanitizeDownloadUrl(customUrl || GITHUB_RELEASE_APK_URL);
-    if (this.startInAppApkDownload(targetUrl, true)) {
+    if (this.startInAppApkDownload(targetUrl, true, expectedSha256)) {
       return;
     }
     try {

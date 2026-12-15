@@ -135,7 +135,7 @@ export class ServerAIService {
             },
             required: ["surahNumber", "ayahNumber", "arabicText", "tafsir", "tadabbur"]
           },
-          description: "قائمة شاملة ومستفيضة بالآيات القرآنية الأكثر صلة ومركزية في معالجة صلب الموضوع. اختر أعداداً كافية ودقيقة (5 إلى 10 آيات أو أكثر حسب غزارة الأدلة وحاجة الموضوع) لضمان الشرح الشامل والدقة المطلقة دون تقييد ضيق.",
+          description: "قائمة بالآيات القرآنية الأكثر صلة ومركزية في معالجة صلب الموضوع (من 1 إلى 2 للأسئلة البسيطة والمباشرة، ومن 3 إلى 6 للموضوعات الواسعة) لضمان الدقة والتركيز وسرعة الاستجابة.",
         },
         tafakkur: {
           type: Type.STRING,
@@ -325,6 +325,7 @@ export class ServerAIService {
       if (!m) return 'gemini-3-flash-preview';
       if (m.includes('lite')) return 'gemini-3.1-flash-lite-preview';
       if (m.includes('pro')) return 'gemini-3.1-pro-preview';
+      if (m === 'gemini-2.5-flash') return 'gemini-2.5-flash';
       if (m === 'gemini-3-flash-preview' || m === 'gemini-3.1-flash-lite-preview') return m;
       return 'gemini-3-flash-preview';
     };
@@ -333,14 +334,18 @@ export class ServerAIService {
     const candidateModels = Array.from(new Set([
       requestedModel,
       'gemini-3-flash-preview',
-      'gemini-3.1-flash-lite-preview',
-      'gemini-3.1-pro-preview'
+      'gemini-2.5-flash',
+      'gemini-3.1-flash-lite-preview'
     ]));
 
     let lastError: any = null;
+    const overallDeadline = Date.now() + 23000;
 
     for (let i = 0; i < candidateModels.length; i++) {
       const modelName = candidateModels[i];
+      const remainingBudget = overallDeadline - Date.now();
+      if (remainingBudget < 3500) break;
+
       try {
         const modelConfig: any = {
           systemInstruction,
@@ -351,7 +356,11 @@ export class ServerAIService {
 
         if (modelName.includes('pro')) {
           modelConfig.thinkingConfig = {
-            thinkingLevel: ThinkingLevel.HIGH
+            thinkingLevel: ThinkingLevel.MEDIUM
+          };
+        } else if (modelName.startsWith('gemini-3')) {
+          modelConfig.thinkingConfig = {
+            thinkingLevel: ThinkingLevel.LOW
           };
         }
 
@@ -371,7 +380,8 @@ export class ServerAIService {
           ]);
         };
 
-        const response: GenerateContentResponse = await generateWithTimeout(modelConfig, 22000);
+        const perAttemptTimeout = Math.min(i === 0 ? 15000 : 8500, remainingBudget);
+        const response: GenerateContentResponse = await generateWithTimeout(modelConfig, perAttemptTimeout);
 
         if (response && response.text) {
           const parsed = this.cleanAndParseJSON(response.text);
@@ -391,7 +401,8 @@ export class ServerAIService {
         if (
           err?.status === 403 ||
           errMsg.includes("API key not valid") ||
-          errMsg.includes("API_KEY_INVALID")
+          errMsg.includes("API_KEY_INVALID") ||
+          errMsg.toLowerCase().includes("api key") && errMsg.toLowerCase().includes("invalid")
         ) {
           return {
             success: false,
@@ -400,9 +411,12 @@ export class ServerAIService {
           };
         }
 
-        // Handle 503 high demand with a quick retry before moving to next candidate
-        if (err?.status === 503 || errMsg.includes("503") || errMsg.includes("UNAVAILABLE") || errMsg.includes("high demand")) {
-          await new Promise(r => setTimeout(r, 400));
+        // Handle 503 high demand with a quick retry only if enough budget remains
+        if (
+          (err?.status === 503 || errMsg.includes("503") || errMsg.includes("UNAVAILABLE") || errMsg.includes("high demand")) &&
+          overallDeadline - Date.now() > 7500
+        ) {
+          await new Promise(r => setTimeout(r, 350));
           try {
             const retryConfig: any = {
               systemInstruction,
@@ -411,9 +425,12 @@ export class ServerAIService {
               temperature: settings.creativityLevel ?? 0.5,
             };
             if (modelName.includes('pro')) {
-              retryConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
+              retryConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+            } else if (modelName.startsWith('gemini-3')) {
+              retryConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
             }
             let retryTimer: ReturnType<typeof setTimeout> | undefined;
+            const retryTimeout = Math.min(8000, Math.max(3000, overallDeadline - Date.now() - 1000));
             const retryRes = await Promise.race([
               ai.models.generateContent({
                 model: modelName,
@@ -423,7 +440,7 @@ export class ServerAIService {
                 if (retryTimer) clearTimeout(retryTimer);
               }),
               new Promise<never>((_, reject) => {
-                retryTimer = setTimeout(() => reject(new Error("MODEL_RETRY_TIMEOUT")), 15000);
+                retryTimer = setTimeout(() => reject(new Error("MODEL_RETRY_TIMEOUT")), retryTimeout);
               }),
             ]);
             if (retryRes && retryRes.text) {

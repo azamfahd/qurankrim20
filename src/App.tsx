@@ -1772,7 +1772,10 @@ const App: React.FC = () => {
   const openProphetsModal = useCallback(() => setIsProphetsOpen(true), []);
   const openAboutModal = useCallback(() => setIsAboutOpen(true), []);
   const openFeedbackModal = useCallback(() => setIsFeedbackOpen(true), []);
-  const openInstallModal = useCallback(() => setIsInstallModalOpen(true), []);
+  const openInstallModal = useCallback(() => {
+    if (Capacitor.isNativePlatform()) return;
+    setIsInstallModalOpen(true);
+  }, []);
   const openOwnerAdminModal = useCallback(() => setIsOwnerModalOpen(true), []);
   const openAdhanSettingsModal = useCallback(() => setIsAdhanSettingsOpen(true), []);
   const openQuranIndex = useCallback(() => {
@@ -2803,9 +2806,9 @@ const App: React.FC = () => {
             />
           )}
 
-          {mountDeferredShell && <InstallPrompt />}
+          {mountDeferredShell && !Capacitor.isNativePlatform() && <InstallPrompt />}
 
-          {isInstallModalOpen && (
+          {!Capacitor.isNativePlatform() && isInstallModalOpen && (
             <InstallModal
               isOpen={isInstallModalOpen}
               onClose={() => setIsInstallModalOpen(false)}
