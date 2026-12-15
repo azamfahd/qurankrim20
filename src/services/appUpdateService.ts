@@ -26,6 +26,7 @@ import {
 export const PUBLISHED_DOMAIN_URL = 'https://qurankrim20.netlify.app';
 export const FALLBACK_DOMAIN_URL = 'https://qurankrim20.netlify.app';
 export const GITHUB_RAW_VERSION_URL = 'https://raw.githubusercontent.com/azamfahd/qurankrim20/main/public/version.json';
+export const NETLIFY_OTA_URL = `${PUBLISHED_DOMAIN_URL}/ota-bundle.zip`;
 export const GITHUB_RELEASE_OTA_URL = 'https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip';
 
 export interface AppVersionInfo {
@@ -40,6 +41,7 @@ export interface AppVersionInfo {
   updateUrl?: string;
   downloadUrl?: string;
   otaUrl?: string;
+  otaMirrorUrl?: string;
   otaSizeFormatted?: string;
   apkSha256?: string;
   otaSha256?: string;
@@ -170,74 +172,90 @@ export class AppUpdateService {
   }
 
   /**
-   * Fetch latest version info checking Netlify version.json first (cache: 'no-store' + cache busting),
-   * then GitHub raw public/version.json, with Supabase system_config as secondary metadata.
+   * Fetch latest version info from both Netlify domain and GitHub raw public/version.json in parallel,
+   * selecting whichever source has the newest version (or Netlify first on equal version),
+   * with Supabase system_config as secondary fallback metadata.
    */
   public static async fetchLatestVersionInfo(): Promise<{ info: AppVersionInfo | null; source: string }> {
     const cacheBuster = `t=${Date.now()}`;
-    let jsonVersionInfo: AppVersionInfo | null = null;
-    let resolvedSource = 'none';
 
     const endpoints = Capacitor.isNativePlatform()
       ? this.VERSION_ENDPOINTS
       : [...this.VERSION_ENDPOINTS, '/version.json'];
 
-    for (const endpoint of endpoints) {
-      try {
+    const parseVersionPayload = (data: any): AppVersionInfo => {
+      const downloadUrl = this.sanitizeDownloadUrl(data.downloadUrl || data.updateUrl || GITHUB_RELEASE_APK_URL);
+      const updateUrl = this.sanitizeDownloadUrl(data.updateUrl || data.downloadUrl || GITHUB_RELEASE_APK_URL);
+      const otaUrl = data.otaUrl ? this.sanitizeDownloadUrl(data.otaUrl) : undefined;
+      const otaMirrorUrl = data.otaMirrorUrl ? this.sanitizeDownloadUrl(data.otaMirrorUrl) : undefined;
+      return {
+        version: String(data.version).replace(/^v/i, '').trim(),
+        versionCode: Number(data.versionCode) > 0 ? Number(data.versionCode) : undefined,
+        minNativeVersionCode: Number(data.minNativeVersionCode) > 0 ? Number(data.minNativeVersionCode) : undefined,
+        releaseDate: data.releaseDate || (data.apkUpdated ? String(data.apkUpdated).split('T')[0] : new Date().toISOString().split('T')[0]),
+        updateType: data.updateType || 'smart',
+        title: data.title || `تحديث جديد متاح (v${data.version})`,
+        releaseNotes: data.releaseNotes || 'تحديث جديد يتضمن تحسينات للأداء واستقرار التنبيهات والأذكار.',
+        features: Array.isArray(data.features) && data.features.length > 0
+          ? data.features
+          : [
+              'مزامنة فورية ودائمة بين التطبيق والموقع الرسمي',
+              'تحسين استقرار تنبيهات الأذكار والأذان للعمل بدقة',
+              'تسريع التصفح والاستجابة الفورية للمصحف الشريف'
+            ],
+        updateUrl,
+        downloadUrl,
+        otaUrl,
+        otaMirrorUrl,
+        otaSizeFormatted: data.otaSizeFormatted || undefined,
+        apkSha256: typeof data.apkSha256 === 'string' ? data.apkSha256.trim().toLowerCase() : undefined,
+        otaSha256: typeof data.otaSha256 === 'string' ? data.otaSha256.trim().toLowerCase() : undefined,
+        apkSize: data.apkSize || data.sizeFormatted || 'APK رسمي',
+        sizeFormatted: data.sizeFormatted || data.apkSize || 'APK رسمي • تحميل وتثبيت مباشر',
+        timestamp: data.timestamp || Date.now()
+      };
+    };
+
+    const settled = await Promise.allSettled(
+      endpoints.map(async (endpoint, priorityIndex) => {
         const url = endpoint.includes('?') ? `${endpoint}&${cacheBuster}` : `${endpoint}?${cacheBuster}`;
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 4500);
-        const res = await fetch(url, {
-          cache: 'no-store',
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-        if (res.ok) {
+        try {
+          const res = await fetch(url, {
+            cache: 'no-store',
+            signal: controller.signal
+          });
+          if (!res.ok) return null;
           const contentType = (res.headers.get('content-type') || '').toLowerCase();
-          if (contentType.includes('text/html')) {
-            continue;
-          }
+          if (contentType.includes('text/html')) return null;
           const data: any = await res.json();
-          if (data && data.version) {
-            const downloadUrl = this.sanitizeDownloadUrl(data.downloadUrl || data.updateUrl || GITHUB_RELEASE_APK_URL);
-            const updateUrl = this.sanitizeDownloadUrl(data.updateUrl || data.downloadUrl || GITHUB_RELEASE_APK_URL);
-            const otaUrl = data.otaUrl ? this.sanitizeDownloadUrl(data.otaUrl) : undefined;
-            jsonVersionInfo = {
-              version: String(data.version).replace(/^v/i, '').trim(),
-              versionCode: Number(data.versionCode) > 0 ? Number(data.versionCode) : undefined,
-              minNativeVersionCode: Number(data.minNativeVersionCode) > 0 ? Number(data.minNativeVersionCode) : undefined,
-              releaseDate: data.releaseDate || (data.apkUpdated ? String(data.apkUpdated).split('T')[0] : new Date().toISOString().split('T')[0]),
-              updateType: data.updateType || 'smart',
-              title: data.title || `تحديث جديد متاح (v${data.version})`,
-              releaseNotes: data.releaseNotes || 'تحديث جديد يتضمن تحسينات للأداء واستقرار التنبيهات والأذكار.',
-              features: Array.isArray(data.features) && data.features.length > 0
-                ? data.features
-                : [
-                    'مزامنة فورية ودائمة بين التطبيق والموقع الرسمي',
-                    'تحسين استقرار تنبيهات الأذكار والأذان للعمل بدقة',
-                    'تسريع التصفح والاستجابة الفورية للمصحف الشريف'
-                  ],
-              updateUrl,
-              downloadUrl,
-              otaUrl,
-              otaSizeFormatted: data.otaSizeFormatted || undefined,
-              apkSha256: typeof data.apkSha256 === 'string' ? data.apkSha256.trim().toLowerCase() : undefined,
-              otaSha256: typeof data.otaSha256 === 'string' ? data.otaSha256.trim().toLowerCase() : undefined,
-              apkSize: data.apkSize || data.sizeFormatted || 'APK رسمي',
-              sizeFormatted: data.sizeFormatted || data.apkSize || 'APK رسمي • تحميل وتثبيت مباشر',
-              timestamp: data.timestamp || Date.now()
-            };
-            resolvedSource = endpoint;
-            break;
-          }
+          if (!data || !data.version) return null;
+          return {
+            info: parseVersionPayload(data),
+            source: endpoint,
+            priorityIndex
+          };
+        } finally {
+          clearTimeout(timeoutId);
         }
-      } catch {
-        // Try next endpoint silently
-      }
-    }
+      })
+    );
 
-    if (jsonVersionInfo) {
-      return { info: jsonVersionInfo, source: resolvedSource };
+    const candidates = settled
+      .map((r) => (r.status === 'fulfilled' ? r.value : null))
+      .filter((v): v is { info: AppVersionInfo; source: string; priorityIndex: number } => v !== null);
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        if (this.isNewer(a.info.version, b.info.version)) return 1;
+        if (this.isNewer(b.info.version, a.info.version)) return -1;
+        const codeA = Number(a.info.versionCode) || 0;
+        const codeB = Number(b.info.versionCode) || 0;
+        if (codeA !== codeB) return codeB - codeA;
+        return a.priorityIndex - b.priorityIndex;
+      });
+      return { info: candidates[0].info, source: candidates[0].source };
     }
 
     // Fallback metadata check from Supabase only when remote version.json endpoints were unreachable
@@ -260,7 +278,8 @@ export class AppUpdateService {
           ],
           updateUrl: safeApkUrl,
           downloadUrl: safeApkUrl,
-          otaUrl: GITHUB_RELEASE_OTA_URL,
+          otaUrl: NETLIFY_OTA_URL,
+          otaMirrorUrl: GITHUB_RELEASE_OTA_URL,
           apkSize: 'APK رسمي',
           sizeFormatted: 'تحميل مباشر عبر GitHub Release',
           timestamp: remoteConfig.updatedAt ? new Date(remoteConfig.updatedAt).getTime() : Date.now()
@@ -374,9 +393,16 @@ export class AppUpdateService {
   ): Promise<boolean> {
     if (Capacitor.isNativePlatform() && isNativeOtaSupported()) {
       const resolvedInfo = targetDetails || (await this.fetchLatestVersionInfo()).info;
-      const otaUrl = resolvedInfo?.otaUrl || GITHUB_RELEASE_OTA_URL;
+      const otaUrl = resolvedInfo?.otaUrl || NETLIFY_OTA_URL;
+      const otaMirrorUrl = resolvedInfo?.otaMirrorUrl || GITHUB_RELEASE_OTA_URL;
       const targetVersion = resolvedInfo?.version || this.getCurrentVersion();
-      const result = await downloadAndStageOtaUpdate(otaUrl, targetVersion, onProgress, resolvedInfo?.otaSha256);
+      const result = await downloadAndStageOtaUpdate(
+        otaUrl,
+        targetVersion,
+        onProgress,
+        resolvedInfo?.otaSha256,
+        otaMirrorUrl
+      );
       if (result.success) {
         window.dispatchEvent(new CustomEvent('app-update-completed', { detail: { version: targetVersion, nativeOta: true } }));
         return true;

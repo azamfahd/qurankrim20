@@ -63,7 +63,7 @@ function versionGeneratorPlugin() {
         const publicDir = path.resolve(process.cwd(), 'public');
         const versionFile = path.join(publicDir, 'version.json');
         const defaultApkUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk";
-        const defaultOtaUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip";
+        const defaultOtaUrl = "https://qurankrim20.netlify.app/ota-bundle.zip";
         const otaZipPath = path.resolve(process.cwd(), 'ota-bundle.zip');
         let versionData: Record<string, unknown> = {
           version: getReleaseVersion(),

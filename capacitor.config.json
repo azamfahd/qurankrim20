@@ -33,7 +33,7 @@
       "autoDeletePrevious": true,
       "autoDeleteFailed": true,
       "appReadyTimeout": 15000,
-      "responseTimeout": 120,
+      "responseTimeout": 25,
       "httpsOnly": true
     }
   }

@@ -16,7 +16,7 @@
   from = "/ota-bundle.zip"
   to = "https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip"
   status = 302
-  force = true
+  force = false
 
 [[redirects]]
   from = "/api/ai/chat"
@@ -91,6 +91,14 @@
   for = "/app-release.apk"
   [headers.values]
     Cache-Control = "no-cache, no-store, must-revalidate"
+    Access-Control-Allow-Origin = "*"
+    Access-Control-Allow-Methods = "GET, HEAD, OPTIONS"
+
+[[headers]]
+  for = "/ota-bundle.zip"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Content-Type = "application/zip"
     Access-Control-Allow-Origin = "*"
     Access-Control-Allow-Methods = "GET, HEAD, OPTIONS"
 

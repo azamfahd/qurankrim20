@@ -16,7 +16,8 @@
   ],
   "otaSizeFormatted": "9.4 MB • تحديث هوائي مباشر",
   "minNativeVersionCode": 10628,
-  "otaUrl": "https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip",
+  "otaUrl": "https://qurankrim20.netlify.app/ota-bundle.zip",
+  "otaMirrorUrl": "https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip",
   "apkSha256": "48bfc836a6d3d7a5be2c894559f7b0fcfab54aebb8ea8db76b45952b8e3c728b",
   "otaSha256": "42752b0112be58f8d0daa02f00112b78d3e88ff1ea891c504e61b75b0c55d92c"
 }

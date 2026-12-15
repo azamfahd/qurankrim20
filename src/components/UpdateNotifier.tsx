@@ -25,10 +25,17 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
     if (!syncResult.hasUpdate || !syncResult.data) return;
 
     const otaUrl = syncResult.data.otaUrl;
+    const otaMirrorUrl = syncResult.data.otaMirrorUrl;
 
     // Automatically download & stage compatible Native OTA bundles silently in background on Android APK
     if (syncResult.isNativeOta && otaUrl) {
-      void downloadAndStageOtaUpdate(otaUrl, syncResult.remoteVersion, undefined, syncResult.data.otaSha256).then((res) => {
+      void downloadAndStageOtaUpdate(
+        otaUrl,
+        syncResult.remoteVersion,
+        undefined,
+        syncResult.data.otaSha256,
+        otaMirrorUrl
+      ).then((res) => {
         if (res.success && !res.alreadyDownloaded) {
           window.dispatchEvent(new CustomEvent('app-ota-ready', { detail: { version: syncResult.remoteVersion, bundleId: res.bundleId } }));
         }
@@ -55,6 +62,7 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
       updateUrl: syncResult.data.updateUrl || syncResult.data.downloadUrl || GITHUB_RELEASE_APK_URL,
       downloadUrl: syncResult.data.downloadUrl || syncResult.data.updateUrl || GITHUB_RELEASE_APK_URL,
       otaUrl,
+      otaMirrorUrl,
       otaSizeFormatted: syncResult.data.otaSizeFormatted,
       apkSha256: syncResult.data.apkSha256,
       otaSha256: syncResult.data.otaSha256,

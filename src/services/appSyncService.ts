@@ -8,7 +8,7 @@
 import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import { AdminService, SystemAnnouncement, AppVersionConfig } from './adminService';
-import { AppUpdateService, PUBLISHED_DOMAIN_URL, GITHUB_RELEASE_OTA_URL } from './appUpdateService';
+import { AppUpdateService, PUBLISHED_DOMAIN_URL, NETLIFY_OTA_URL, GITHUB_RELEASE_OTA_URL } from './appUpdateService';
 import { getInstalledAppInfo } from './appVersioning';
 import { GITHUB_RELEASE_APK_URL } from '../utils/apkConfig';
 
@@ -35,6 +35,7 @@ export interface AppSyncVersionData {
   sizeFormatted?: string;
   apkSize?: string;
   otaUrl?: string;
+  otaMirrorUrl?: string;
   otaSizeFormatted?: string;
   apkSha256?: string;
   otaSha256?: string;
@@ -172,6 +173,7 @@ export class AppSyncService {
         sizeFormatted: info.sizeFormatted,
         apkSize: info.apkSize,
         otaUrl: info.otaUrl || undefined,
+        otaMirrorUrl: info.otaMirrorUrl || undefined,
         otaSizeFormatted: info.otaSizeFormatted,
         apkSha256: info.apkSha256,
         otaSha256: info.otaSha256,
@@ -245,6 +247,7 @@ export class AppSyncService {
         sizeFormatted: d.sizeFormatted,
         apkSize: d.apkSize,
         otaUrl: d.otaUrl || undefined,
+        otaMirrorUrl: d.otaMirrorUrl || undefined,
         otaSizeFormatted: d.otaSizeFormatted,
         apkSha256: d.apkSha256,
         otaSha256: d.otaSha256,
@@ -531,7 +534,8 @@ export class AppSyncService {
               releaseNotes: versionConfig.releaseNotes,
               downloadUrl: safeApkUrl,
               updateUrl: safeApkUrl,
-              otaUrl: GITHUB_RELEASE_OTA_URL,
+              otaUrl: NETLIFY_OTA_URL,
+              otaMirrorUrl: GITHUB_RELEASE_OTA_URL,
               timestamp: versionConfig.updatedAt ? new Date(versionConfig.updatedAt).getTime() : Date.now()
             },
             checkedAt: Date.now()

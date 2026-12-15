@@ -62,7 +62,8 @@ if (fs.existsSync(otaZipPath)) {
 }
 
 const defaultApkUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/app-release.apk";
-const defaultOtaUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip";
+const defaultOtaUrl = "https://qurankrim20.netlify.app/ota-bundle.zip";
+const defaultOtaMirrorUrl = "https://github.com/azamfahd/qurankrim20/releases/download/latest/ota-bundle.zip";
 const parsedTimestamp = Number(process.env.BUILD_TIMESTAMP);
 const buildTimestamp = Number.isSafeInteger(parsedTimestamp) && parsedTimestamp > 0 ? parsedTimestamp : Date.now();
 
@@ -76,6 +77,7 @@ const versionData = {
   versionCode,
   minNativeVersionCode,
   otaUrl: process.env.VITE_OTA_BUNDLE_URL || defaultOtaUrl,
+  otaMirrorUrl: defaultOtaMirrorUrl,
   updateUrl: process.env.VITE_APK_DOWNLOAD_URL || defaultApkUrl,
   downloadUrl: process.env.VITE_APK_DOWNLOAD_URL || defaultApkUrl,
   primaryUrl: "https://qurankrim20.netlify.app/app-release.apk",

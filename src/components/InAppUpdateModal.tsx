@@ -8,6 +8,8 @@ import { AppUpdateService, AppVersionInfo, ApkDownloadState } from '../services/
 import {
   getStagedOtaBundle,
   getLastOtaProgress,
+  getLastOtaError,
+  abortOtaDownloadUi,
   isOtaDownloadInFlight,
   subscribeToOtaProgress
 } from '../services/nativeOtaService';
@@ -78,12 +80,23 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
         setHotFailedError(null);
         return;
       }
+
+      const otaErr = getLastOtaError(updateInfo.version);
+      if (otaErr) {
+        setIsUpdatingHot(false);
+        setHotProgress(0);
+        setHotStatusText('');
+        setIsHotUpdateCompleted(false);
+        setHotFailedError(otaErr.error);
+        return;
+      }
     }
 
     setIsUpdatingHot(false);
     setHotProgress(0);
     setHotStatusText('');
     setIsHotUpdateCompleted(false);
+    setHotFailedError(null);
   }, [isNativeOta, updateInfo?.version]);
 
   useEffect(() => {
@@ -106,12 +119,29 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
     });
 
     const onOtaReady = () => syncStagedAndProgress();
+    const onOtaFailed = (event: Event) => {
+      if (!isNativeOta) return;
+      const detail = (event as CustomEvent<{ version?: string; error?: string }>)?.detail;
+      const cleanModalVer = String(updateInfo.version || '').replace(/^v/i, '').trim();
+      const cleanEventVer = String(detail?.version || '').replace(/^v/i, '').trim();
+      if (cleanEventVer && cleanModalVer && cleanEventVer !== cleanModalVer) return;
+      setIsUpdatingHot(false);
+      setHotProgress(0);
+      setHotStatusText('');
+      setIsHotUpdateCompleted(false);
+      setHotFailedError(
+        detail?.error || 'تعذر إكمال التحديث الفوري الآن. يمكنك إعادة المحاولة أو التحديث عبر التحميل الداخلي المباشر.'
+      );
+    };
+
     window.addEventListener('app-ota-ready', onOtaReady);
+    window.addEventListener('app-ota-failed', onOtaFailed);
 
     return () => {
       unsubApk();
       unsubOta();
       window.removeEventListener('app-ota-ready', onOtaReady);
+      window.removeEventListener('app-ota-failed', onOtaFailed);
     };
   }, [isOpen, isNativeOta, updateInfo?.version, syncStagedAndProgress]);
 
@@ -144,7 +174,10 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
       onShowToast?.('تم تجهيز التحديث الفوري بنجاح!', 'success');
     } else {
       setIsUpdatingHot(false);
-      setHotFailedError('تعذر إكمال التحديث الفوري الآن. يمكنك إعادة المحاولة أو التحديث عبر التحميل الداخلي المباشر.');
+      const lastErr = isNativeOta ? getLastOtaError(updateInfo.version)?.error : undefined;
+      setHotFailedError(
+        lastErr || 'تعذر إكمال التحديث الفوري الآن. يمكنك إعادة المحاولة أو التحديث عبر التحميل الداخلي المباشر.'
+      );
       onShowToast?.('تعذر إكمال التحديث الفوري الآن، يمكنك إعادة المحاولة أو استخدام التحديث الداخلي المباشر.', 'error');
     }
   };
@@ -159,6 +192,16 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
     }
     AppUpdateService.downloadApk(apkDownloadHref, updateInfo.apkSha256);
     onShowToast?.('جاري تنزيل ملف التحديث APK. بعد اكتمال التنزيل أكّد التثبيت في Android.', 'info');
+  };
+
+  const handleSwitchToFullApkDownload = () => {
+    abortOtaDownloadUi(updateInfo.version);
+    setIsUpdatingHot(false);
+    setHotProgress(0);
+    setHotStatusText('');
+    setIsHotUpdateCompleted(false);
+    setHotFailedError(null);
+    handleStartInAppApkDownload();
   };
 
   const handleInstallApkNow = () => {
@@ -303,10 +346,28 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
                 />
               </div>
 
-              {isHotUpdateCompleted && (
+              {isHotUpdateCompleted ? (
                 <p className="text-xs text-emerald-300 font-bold text-center pt-1">
                   ✨ تم تنزيل التحديث الفوري بنجاح! اضغط الزر أدناه لتفعيله خلال ثوانٍ دون تحميل APK كامل.
                 </p>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    onClick={onClose}
+                    className="flex-1 min-w-[140px] py-2 px-3 rounded-xl bg-emerald-900/75 hover:bg-emerald-800 border border-emerald-500/40 text-[11px] font-black text-emerald-100 transition-colors cursor-pointer"
+                  >
+                    متابعة التصفح بالخلفية
+                  </button>
+                  {isApkUpdate && (
+                    <button
+                      onClick={handleSwitchToFullApkDownload}
+                      className="flex-1 min-w-[160px] py-2 px-3 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/50 text-[11px] font-black text-amber-200 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <Smartphone size={13} />
+                      <span>التحويل للتحديث الكامل داخل التطبيق</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
