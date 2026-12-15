@@ -189,16 +189,16 @@ function buildOtaCandidateUrls(otaUrl: string, cleanVersion: string, mirrorUrl?:
   const withVersion = (url: string) => (url.includes('?') ? `${url}&${versionParam}` : `${url}?${versionParam}`);
 
   const candidates: string[] = [
-    NETLIFY_OTA_PRIMARY,
     withVersion(NETLIFY_OTA_PRIMARY)
   ];
 
   const cleanOtaUrl = typeof otaUrl === 'string' ? otaUrl.trim() : '';
-  if (cleanOtaUrl) {
-    candidates.push(cleanOtaUrl);
-    if (!cleanOtaUrl.includes(versionParam)) {
-      candidates.push(withVersion(cleanOtaUrl));
-    }
+  if (
+    cleanOtaUrl &&
+    !cleanOtaUrl.startsWith(NETLIFY_OTA_PRIMARY) &&
+    !cleanOtaUrl.includes('github.com')
+  ) {
+    candidates.push(withVersion(cleanOtaUrl));
   }
 
   const cleanMirrorUrl = typeof mirrorUrl === 'string' ? mirrorUrl.trim() : '';
@@ -302,13 +302,24 @@ export async function downloadAndStageOtaUpdate(
         return { success: false, error: 'تم إلغاء التحديث الهوائي.' };
       }
 
+      const rawChecksum = typeof expectedChecksum === 'string' ? expectedChecksum.trim().toLowerCase() : '';
+      const cleanChecksum = /^[0-9a-f]{64}$/.test(rawChecksum) ? rawChecksum : undefined;
+      if (!cleanChecksum) {
+        const errorMsg = 'تعذر التحقق من بصمة التحديث الذكي. يمكنك التحديث مباشرة عبر التحديث الكامل داخل التطبيق.';
+        lastOtaError = { version: cleanVersion, error: errorMsg };
+        lastOtaProgress = null;
+        dispatchOtaFailedEvent(cleanVersion, errorMsg);
+        return { success: false, error: errorMsg };
+      }
+
       emitOtaProgress(cleanVersion, 15, `جاري تنزيل حزمة التحديث (v${cleanVersion}) داخل التطبيق...`);
 
       downloadListener = await CapacitorUpdater.addListener('download', (event) => {
         if (aborted) return;
         const rawPct = Number(event?.percent || 0);
         const now = Date.now();
-        if (!receivedNativeProgress || rawPct > highestNativePercent) {
+        // CapgoUpdater emits an immediate 5% before WorkManager opens any socket; wait for >5% to mark real network progress
+        if (rawPct > 5 && (!receivedNativeProgress || rawPct > highestNativePercent)) {
           receivedNativeProgress = true;
           highestNativePercent = rawPct;
           lastNativeProgressAt = now;
@@ -318,8 +329,6 @@ export async function downloadAndStageOtaUpdate(
       });
 
       const candidateUrls = buildOtaCandidateUrls(otaUrl, cleanVersion, mirrorUrl);
-      const rawChecksum = typeof expectedChecksum === 'string' ? expectedChecksum.trim().toLowerCase() : '';
-      const cleanChecksum = /^[0-9a-f]{64}$/.test(rawChecksum) ? rawChecksum : undefined;
 
       let downloaded: BundleInfo | null = null;
       let lastDownloadErr: any = null;
@@ -347,8 +356,10 @@ export async function downloadAndStageOtaUpdate(
           const downloadPromise = CapacitorUpdater.download({
             url: candidateUrl,
             version: cleanVersion,
-            ...(cleanChecksum ? { checksum: cleanChecksum } : {}),
+            checksum: cleanChecksum,
           });
+          // Prevent unhandled rejection warning if watchdog wins Promise.race
+          downloadPromise.catch(() => {});
 
           const watchdogPromise = new Promise<never>((_, reject) => {
             cancelCurrentAttempt = () => reject(new Error('تم إلغاء التحديث الهوائي بناءً على طلبك.'));

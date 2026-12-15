@@ -181,7 +181,7 @@ export class AppUpdateService {
 
     const endpoints = Capacitor.isNativePlatform()
       ? this.VERSION_ENDPOINTS
-      : [...this.VERSION_ENDPOINTS, '/version.json'];
+      : ['/version.json', `${PUBLISHED_DOMAIN_URL}/version.json`];
 
     const parseVersionPayload = (data: any): AppVersionInfo => {
       const downloadUrl = this.sanitizeDownloadUrl(data.downloadUrl || data.updateUrl || GITHUB_RELEASE_APK_URL);
@@ -325,6 +325,9 @@ export class AppUpdateService {
     const hasMinNativeConstraint = Number.isSafeInteger(minNativeCode) && minNativeCode > 0;
     const nativeSupportsOtaPlugin = isNativeOtaSupported();
     const hasOtaPackage = Boolean(remoteInfo.otaUrl);
+    const hasValidOtaChecksum =
+      typeof remoteInfo.otaSha256 === 'string' &&
+      /^[0-9a-f]{64}$/i.test(remoteInfo.otaSha256.trim());
     const isNativeShellCompatibleForOta = currentBuildNumber !== null && (
       !hasMinNativeConstraint || currentBuildNumber >= minNativeCode
     );
@@ -335,6 +338,7 @@ export class AppUpdateService {
       const canUseNativeOta =
         nativeSupportsOtaPlugin &&
         hasOtaPackage &&
+        hasValidOtaChecksum &&
         isNativeShellCompatibleForOta;
 
       // Full APK is required if minNativeVersionCode is unmet, OTA isn't available for this release, or updateType is 'apk'

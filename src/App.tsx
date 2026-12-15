@@ -628,19 +628,16 @@ const App: React.FC = () => {
       } else if (event.data.type === "APK_UPDATE_AVAILABLE") {
         window.dispatchEvent(new CustomEvent("check-for-app-updates"));
       } else if (event.data.type === "PWA_UPDATE_AVAILABLE") {
-        showToast(
-          "تم إصدار تحديث جديد للتطبيق! قم بتحديث الصفحة للحصول على الميزات الجديدة.",
-          "success"
-        );
-        setTimeout(() => {
-          if (
-            window.confirm(
-              "تم العثور على تحديث جديد للبرنامج. هل ترغب بإعادة التحميل لتحديث الملفات الآن؟"
-            )
-          ) {
-            window.location.reload();
-          }
-        }, 1500);
+        if (!Capacitor.isNativePlatform()) {
+          const remoteVer = String(event.data?.versionInfo?.version || event.data?.versionInfo?.timestamp || "latest");
+          try {
+            const alreadyReloaded = sessionStorage.getItem("anis_pwa_reloaded_ver");
+            if (alreadyReloaded !== remoteVer) {
+              sessionStorage.setItem("anis_pwa_reloaded_ver", remoteVer);
+              window.location.reload();
+            }
+          } catch {}
+        }
       }
     };
 

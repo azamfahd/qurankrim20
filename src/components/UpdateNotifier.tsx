@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { Download, Smartphone } from 'lucide-react';
+import { Download, Rocket, ShieldAlert, Smartphone, Zap } from 'lucide-react';
 import { AppUpdateService, UpdateCheckResult, AppVersionInfo, ApkDownloadState } from '../services/appUpdateService';
 import { AppSync, AppSyncCheckResult } from '../services/appSyncService';
-import { downloadAndStageOtaUpdate } from '../services/nativeOtaService';
+import { getStagedOtaBundle, subscribeToOtaProgress } from '../services/nativeOtaService';
 import { GITHUB_RELEASE_APK_URL } from '../utils/apkConfig';
 import { InAppUpdateModal } from './InAppUpdateModal';
 
@@ -18,6 +18,11 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
   const [apkState, setApkState] = useState<ApkDownloadState>(() =>
     AppUpdateService.getInAppApkDownloadState()
   );
+  const [otaProgress, setOtaProgress] = useState<{ progress: number; statusText: string } | null>(null);
+  const [otaReadyVersion, setOtaReadyVersion] = useState<string | null>(
+    () => getStagedOtaBundle()?.version || null
+  );
+  const [otaFailedMsg, setOtaFailedMsg] = useState<string | null>(null);
   const dismissedKeyRef = useRef<string | null>(null);
   const lastCheckAtRef = useRef<number>(0);
 
@@ -26,26 +31,6 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
 
     const otaUrl = syncResult.data.otaUrl;
     const otaMirrorUrl = syncResult.data.otaMirrorUrl;
-
-    // Automatically download & stage compatible Native OTA bundles silently in background on Android APK
-    if (syncResult.isNativeOta && otaUrl) {
-      void downloadAndStageOtaUpdate(
-        otaUrl,
-        syncResult.remoteVersion,
-        undefined,
-        syncResult.data.otaSha256,
-        otaMirrorUrl
-      ).then((res) => {
-        if (res.success && !res.alreadyDownloaded) {
-          window.dispatchEvent(new CustomEvent('app-ota-ready', { detail: { version: syncResult.remoteVersion, bundleId: res.bundleId } }));
-        }
-      });
-    }
-
-    const candidateKey = `${syncResult.remoteVersion}:${syncResult.data.versionCode || 0}`;
-    if (!forceOpen && dismissedKeyRef.current === candidateKey) {
-      return;
-    }
 
     const details: AppVersionInfo = {
       version: syncResult.remoteVersion,
@@ -71,6 +56,22 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
       timestamp: syncResult.data.timestamp || Date.now()
     };
 
+    // On Web / Browser: update silently in background without popping up an update modal
+    if (!Capacitor.isNativePlatform()) {
+      void AppUpdateService.applyInAppHotUpdate(undefined, details).then((ok) => {
+        if (ok && forceOpen) {
+          onShowToast?.(`تم تحديث الموقع إلى أحدث إصدار (v${syncResult.remoteVersion}) بنجاح ✨`, 'success');
+        }
+      });
+      return;
+    }
+
+    // On Android APK: do NOT auto-download or auto-update without asking; prompt user via InAppUpdateModal first
+    const candidateKey = `${syncResult.remoteVersion}:${syncResult.data.versionCode || 0}`;
+    if (!forceOpen && dismissedKeyRef.current === candidateKey) {
+      return;
+    }
+
     setUpdateResult({
       hasUpdate: true,
       isHotUpdate: syncResult.isHotUpdate,
@@ -83,7 +84,7 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
       details
     });
     setIsModalOpen(true);
-  }, []);
+  }, [onShowToast]);
 
   const checkAutomatically = useCallback(async (forceFresh = true, bypassCooldown = false) => {
     const now = Date.now();
@@ -102,7 +103,22 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
 
   const handleManualCheck = useCallback(async () => {
     dismissedKeyRef.current = null;
-    onShowToast?.('جاري فحص التحديثات من الخادم الرسمي (qurankrim20.netlify.app)... 🔍', 'info');
+    if (!Capacitor.isNativePlatform()) {
+      onShowToast?.('جاري مزامنة الموقع مع أحدث نسخة من الخادم... 🔍', 'info');
+      try {
+        const syncResult = await AppSync.checkForUpdates(true);
+        if (syncResult.hasUpdate && syncResult.data) {
+          showUpdateResult(syncResult, true);
+        } else {
+          onShowToast?.(`أنت تستخدم أحدث إصدار من الموقع (v${syncResult.currentVersion}) ✨`, 'success');
+        }
+      } catch {
+        onShowToast?.('تعذر التحقق من التحديثات حالياً.', 'error');
+      }
+      return;
+    }
+
+    onShowToast?.('جاري فحص التحديثات من الدومين والمستودع الرسمي... 🔍', 'info');
     try {
       const syncResult = await AppSync.checkForUpdates(true);
       if (syncResult.hasUpdate && syncResult.data) {
@@ -117,13 +133,53 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
     }
   }, [onShowToast, showUpdateResult]);
 
-  // Track background in-app APK downloads even when the update modal is minimized
+  // Track background in-app APK & OTA download results even when modal is hidden
   useEffect(() => {
     setApkState(AppUpdateService.getInAppApkDownloadState());
-    return AppUpdateService.subscribeToApkDownloadProgress((next) => {
+    const unsubApk = AppUpdateService.subscribeToApkDownloadProgress((next) => {
       setApkState(next);
     });
-  }, []);
+
+    const unsubOtaProgress = subscribeToOtaProgress((progress, statusText) => {
+      if (!Capacitor.isNativePlatform()) return;
+      setOtaFailedMsg(null);
+      if (progress >= 100) {
+        setOtaProgress(null);
+      } else {
+        setOtaProgress({ progress, statusText });
+      }
+    });
+
+    const onOtaReady = (event: Event) => {
+      const ver = (event as CustomEvent<{ version?: string }>)?.detail?.version || getStagedOtaBundle()?.version || '';
+      setOtaProgress(null);
+      setOtaFailedMsg(null);
+      if (ver) {
+        setOtaReadyVersion(ver);
+      }
+      onShowToast?.(
+        `اكتمل تجهيز التحديث (v${ver || 'الجديد'}) بالخلفية! اضغط لتفعيله الآن أو سيتفعل عند إعادة فتح التطبيق.`,
+        'success'
+      );
+    };
+
+    const onOtaFailed = (event: Event) => {
+      const errMsg = (event as CustomEvent<{ error?: string }>)?.detail?.error || 'تعذر تنزيل التحديث السريع بالخلفية.';
+      setOtaProgress(null);
+      setOtaFailedMsg(errMsg);
+      onShowToast?.('تعذر التحديث السريع بالخلفية — اضغط للتحديث الكامل داخل التطبيق.', 'error');
+    };
+
+    window.addEventListener('app-ota-ready', onOtaReady);
+    window.addEventListener('app-ota-failed', onOtaFailed);
+
+    return () => {
+      unsubApk();
+      unsubOtaProgress();
+      window.removeEventListener('app-ota-ready', onOtaReady);
+      window.removeEventListener('app-ota-failed', onOtaFailed);
+    };
+  }, [onShowToast]);
 
   // 1. Check on launch, shortly after launch, on Android foreground resume, and on tab visibility
   useEffect(() => {
@@ -180,11 +236,57 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
       apkState.status === 'ready' ||
       apkState.status === 'permission_required');
 
+  const showTopOtaProgressChip =
+    Capacitor.isNativePlatform() &&
+    !isModalOpen &&
+    !showFloatingApkChip &&
+    otaProgress !== null &&
+    !otaReadyVersion;
+
+  const showFloatingOtaReadyChip =
+    Capacitor.isNativePlatform() &&
+    !isModalOpen &&
+    !showFloatingApkChip &&
+    Boolean(otaReadyVersion);
+
+  const showFloatingOtaErrorChip =
+    Capacitor.isNativePlatform() &&
+    !isModalOpen &&
+    !showFloatingApkChip &&
+    !showTopOtaProgressChip &&
+    !showFloatingOtaReadyChip &&
+    Boolean(otaFailedMsg && updateResult?.details);
+
   const loadedMb = (apkState.loadedBytes / (1024 * 1024)).toFixed(1);
   const totalMb = (apkState.totalBytes / (1024 * 1024)).toFixed(1);
 
   return (
     <>
+      {showTopOtaProgressChip && otaProgress && (
+        <button
+          type="button"
+          onClick={() => updateResult?.details && setIsModalOpen(true)}
+          dir="rtl"
+          className="fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-40 w-[min(92vw,340px)] px-3.5 py-2 rounded-2xl bg-[#022c22]/95 text-white border border-amber-400/60 shadow-2xl backdrop-blur-md cursor-pointer hover:brightness-110 transition-all"
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px] font-black">
+            <span className="flex items-center gap-1.5 text-amber-200 truncate">
+              <Zap size={14} className="text-amber-400 animate-pulse shrink-0" />
+              <span className="truncate">جاري التحديث السريع بالخلفية...</span>
+            </span>
+            <span className="font-mono text-amber-300 shrink-0" dir="ltr">
+              {otaProgress.progress}%
+            </span>
+          </div>
+          <div className="mt-1.5 w-full h-1.5 rounded-full bg-emerald-950 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 transition-all duration-300"
+              style={{ width: `${Math.max(8, otaProgress.progress)}%` }}
+            />
+          </div>
+        </button>
+      )}
+
       {showFloatingApkChip && (
         <button
           type="button"
@@ -227,7 +329,38 @@ export const UpdateNotifier: React.FC<UpdateNotifierProps> = ({ onShowToast }) =
         </button>
       )}
 
-      {updateResult && updateResult.details && (
+      {showFloatingOtaReadyChip && (
+        <button
+          type="button"
+          onClick={() => AppUpdateService.reloadApp()}
+          dir="rtl"
+          className="fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[#022c22]/95 text-white border border-emerald-400/75 shadow-2xl backdrop-blur-md cursor-pointer hover:brightness-110 transition-all max-w-[92vw]"
+        >
+          <Rocket size={16} className="text-emerald-400 shrink-0" />
+          <span className="text-xs font-black text-emerald-200 truncate">
+            {`اكتمل التحديث (v${otaReadyVersion}) — اضغط للتفعيل الآن`}
+          </span>
+        </button>
+      )}
+
+      {showFloatingOtaErrorChip && (
+        <button
+          type="button"
+          onClick={() => {
+            setOtaFailedMsg(null);
+            setIsModalOpen(true);
+          }}
+          dir="rtl"
+          className="fixed top-[max(0.75rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-[#022c22]/95 text-white border border-amber-400/75 shadow-2xl backdrop-blur-md cursor-pointer hover:brightness-110 transition-all max-w-[92vw]"
+        >
+          <ShieldAlert size={16} className="text-amber-400 shrink-0" />
+          <span className="text-xs font-black text-amber-200 truncate">
+            اضغط للتحديث الكامل داخل التطبيق
+          </span>
+        </button>
+      )}
+
+      {Capacitor.isNativePlatform() && updateResult && updateResult.details && (
         <InAppUpdateModal
           isOpen={isModalOpen}
           onClose={handleClose}

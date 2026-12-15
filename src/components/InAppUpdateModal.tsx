@@ -151,13 +151,21 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
 
   const handleApplyHotUpdate = async () => {
     setHotFailedError(null);
+
+    if (isNativeOta) {
+      // Close the modal immediately so the update runs quietly, fast, and unobtrusively in the background
+      onClose();
+      onShowToast?.('بدأ تنزيل التحديث في الخلفية بسرعة — يمكنك متابعة استخدام التطبيق بشكل طبيعي.', 'info');
+      const success = await AppUpdateService.applyInAppHotUpdate(undefined, updateInfo);
+      if (success && updateInfo.version) {
+        window.dispatchEvent(new CustomEvent('app-ota-ready', { detail: { version: updateInfo.version } }));
+      }
+      return;
+    }
+
     setIsUpdatingHot(true);
     setHotProgress(10);
-    setHotStatusText(
-      isNativeOta
-        ? 'جاري تنزيل حزمة التحديث الفوري داخل التطبيق...'
-        : 'جاري بدء تحديث الميزات داخل التطبيق...'
-    );
+    setHotStatusText('جاري بدء تحديث الميزات داخل التطبيق...');
 
     const success = await AppUpdateService.applyInAppHotUpdate((progress, statusText) => {
       setHotProgress(progress);
@@ -166,17 +174,14 @@ export const InAppUpdateModal: React.FC<InAppUpdateModalProps> = ({
 
     if (success) {
       const newVer = updateInfo.version || currentVersion;
-      if (!isNativeOta) {
-        localStorage.setItem('anis_hot_updated_version', newVer);
-      }
+      localStorage.setItem('anis_hot_updated_version', newVer);
       window.dispatchEvent(new CustomEvent('app-update-completed', { detail: { version: newVer } }));
       setIsHotUpdateCompleted(true);
       onShowToast?.('تم تجهيز التحديث الفوري بنجاح!', 'success');
     } else {
       setIsUpdatingHot(false);
-      const lastErr = isNativeOta ? getLastOtaError(updateInfo.version)?.error : undefined;
       setHotFailedError(
-        lastErr || 'تعذر إكمال التحديث الفوري الآن. يمكنك إعادة المحاولة أو التحديث عبر التحميل الداخلي المباشر.'
+        'تعذر إكمال التحديث الفوري الآن. يمكنك إعادة المحاولة أو التحديث عبر التحميل الداخلي المباشر.'
       );
       onShowToast?.('تعذر إكمال التحديث الفوري الآن، يمكنك إعادة المحاولة أو استخدام التحديث الداخلي المباشر.', 'error');
     }
