@@ -922,9 +922,6 @@ public class QuranDownloadService extends Service {
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_PROGRESS);
 
-        if (Build.VERSION.SDK_INT >= 33) {
-            builder.setSilent(true);
-        }
         if (Build.VERSION.SDK_INT < 26) {
             builder.setPriority(Notification.PRIORITY_MIN);
         }
